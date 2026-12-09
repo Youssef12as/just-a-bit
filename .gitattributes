@@ -1,0 +1,6 @@
+* text=auto
+*.vhd text eol=lf
+*.vhdl text eol=lf
+*.do text eol=lf
+*.tcl text eol=lf
+*.sh text eol=lf

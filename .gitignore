@@ -1,0 +1,31 @@
+# Local build and simulator work directories
+/build/
+db/
+incremental_db/
+output_files/
+work/
+c5_pin_model_dump.txt
+transcript
+*.wlf
+*.vcd
+*.ghw
+
+# Quartus compilation and programming outputs
+*.rpt
+*.smsg
+*.done
+*.jdi
+*.qws
+*.sof
+*.pof
+
+# Python and editor files
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+.vs/
+*.swp
+*~
+Thumbs.db
+.DS_Store
