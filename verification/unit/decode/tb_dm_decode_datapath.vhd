@@ -40,6 +40,8 @@ architecture sim of tb_dm_decode_datapath is
   signal rd_s          : reg_idx_t := (others => '0');
   signal ra_s          : reg_idx_t := (others => '0');
   signal rb_s          : reg_idx_t := (others => '0');
+  signal rf_ra_s       : reg_idx_t := (others => '0');
+  signal rf_rb_s       : reg_idx_t := (others => '0');
   signal idx_s         : std_logic := '0';
 
   signal is_2word_s    : std_logic;
@@ -133,14 +135,28 @@ begin
       Out_EN      => out_en_s
     );
 
+  -- Forward u_fields register indices to u_rf after delta-0 elaboration so
+  -- u_rf does not evaluate to_integer() on u_fields's uninitialized out-port
+  -- driver at t = 0 ps, delta 0. From delta 1 onward every bit (including any
+  -- unexpected X/U) propagates transparently with zero simulation delay.
+  rf_addr_fwd : process
+  begin
+    wait for 0 ns;
+    loop
+      rf_ra_s <= ra_s;
+      rf_rb_s <= rb_s;
+      wait on ra_s, rb_s;
+    end loop;
+  end process rf_addr_fwd;
+
   u_rf : entity work.register_file
     port map (
       clk   => clk_s,
       we    => wb_we_s,
       waddr => wb_waddr_s,
       wdata => wb_wdata_s,
-      ra    => ra_s,
-      rb    => rb_s,
+      ra    => rf_ra_s,
+      rb    => rf_rb_s,
       qa    => qa_s,
       qb    => qb_s
     );
