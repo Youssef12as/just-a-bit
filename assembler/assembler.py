@@ -493,10 +493,29 @@ def format_mem_image(words: Sequence[int]) -> str:
     return "\n".join(f"{word & 0xFFFFFFFF:08X}" for word in words) + "\n"
 
 
+def _paths_refer_to_same_file(in_path: Path, out_path: Path) -> bool:
+    """Return True if in_path and out_path resolve to the same filesystem entry."""
+    in_real = os.path.normcase(os.path.realpath(in_path))
+    out_real = os.path.normcase(os.path.realpath(out_path))
+    if in_real == out_real:
+        return True
+    if in_path.exists() and out_path.exists():
+        try:
+            return os.path.samefile(in_path, out_path)
+        except OSError:
+            return False
+    return False
+
+
 def assemble_file(input_path: Path | str, output_path: Path | str) -> List[int]:
     """Assemble input_path and atomically write the 4096-line .mem image to output_path."""
     in_path = Path(input_path)
     out_path = Path(output_path)
+
+    if _paths_refer_to_same_file(in_path, out_path):
+        raise ValueError(
+            f"input and output paths must not refer to the same file: '{out_path}'"
+        )
 
     source = in_path.read_text(encoding="utf-8")
     words = assemble_text(source)
@@ -567,7 +586,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     except AssemblerError as err:
         print(f"{in_path}:{err.line_no}: error: {err.detail}", file=sys.stderr)
         return 1
-    except OSError as err:
+    except (OSError, ValueError) as err:
         print(f"error: {err}", file=sys.stderr)
         return 1
 

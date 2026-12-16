@@ -8,6 +8,7 @@ helpers or reading production opcode tables.
 from __future__ import annotations
 
 import io
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -488,6 +489,77 @@ class TestErrorHandlingAndAtomicity(unittest.TestCase):
             self.assertNotEqual(proc.returncode, 0)
             self.assertIn(":3: error:", proc.stderr)
             self.assertFalse(out_mem.exists())
+
+    def test_rejects_same_input_and_output_file_across_relative_and_absolute_paths(self) -> None:
+        original_source = ".org 0\n.word start\n.org 4\nstart: IN R1\nHLT\n"
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            sub = tmp / "nested"
+            sub.mkdir()
+            src_file = tmp / "program.asm"
+            src_file.write_text(original_source, encoding="utf-8")
+
+            # 1. Direct assemble_file() call with identical path
+            with self.assertRaises(ValueError) as ctx:
+                assemble_file(src_file, src_file)
+            self.assertIn("same file", str(ctx.exception).lower())
+            self.assertEqual(src_file.read_text(encoding="utf-8"), original_source)
+
+            # 2. Equivalent relative vs absolute paths (including '..' traversal)
+            prev_cwd = Path.cwd()
+            try:
+                os.chdir(sub)
+                rel_in = Path("..") / "program.asm"
+                rel_dot_out = Path(".") / ".." / "program.asm"
+
+                with self.assertRaises(ValueError):
+                    assemble_file(rel_in, src_file.resolve())
+                self.assertEqual(src_file.read_text(encoding="utf-8"), original_source)
+
+                err_buf = io.StringIO()
+                with redirect_stderr(err_buf):
+                    rc = main([str(rel_in), "-o", str(rel_dot_out)])
+                self.assertNotEqual(rc, 0)
+                self.assertIn("same file", err_buf.getvalue().lower())
+                self.assertEqual(src_file.read_text(encoding="utf-8"), original_source)
+            finally:
+                os.chdir(prev_cwd)
+
+            # 3. Exact CLI invocation from review: `python -m assembler program.asm -o program.asm`
+            env = os.environ.copy()
+            env["PYTHONPATH"] = str(REPO_ROOT) + (
+                os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else ""
+            )
+            for cli_args in (
+                ["program.asm", "-o", "program.asm"],
+                ["program.asm", "program.asm"],
+                ["./program.asm", "-o", str(src_file.resolve())],
+            ):
+                proc = subprocess.run(
+                    [sys.executable, "-m", "assembler", *cli_args],
+                    cwd=str(tmp),
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn("error:", proc.stderr.lower())
+                self.assertIn("same file", proc.stderr.lower())
+                self.assertEqual(src_file.read_text(encoding="utf-8"), original_source)
+
+            # 4. Hardlink alias pointing to the same underlying file (if supported by OS/FS)
+            hardlink_path = tmp / "alias_program.asm"
+            try:
+                os.link(src_file, hardlink_path)
+            except OSError:
+                hardlink_path = None
+
+            if hardlink_path is not None:
+                with self.assertRaises(ValueError):
+                    assemble_file(src_file, hardlink_path)
+                self.assertEqual(src_file.read_text(encoding="utf-8"), original_source)
 
 
 if __name__ == "__main__":
