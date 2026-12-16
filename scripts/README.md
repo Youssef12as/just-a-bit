@@ -117,7 +117,7 @@ All other words must be zero. To check the assembler's output for that program:
 python scripts/run_tests.py run tb_mem_image_check --image path/to/compat.mem
 ```
 
-The check fails if the image is malformed (it reports the line and the reason) or if any word differs (it lists up to 16 of them). With no `--image`, the check runs on a fixture that `verification/unit/common/mem_fixtures.tcl` generates under `build/`. Fixtures are never committed.
+The check fails if the image is malformed (it reports the line and the reason) or if any word differs (it lists up to 16 of them). An empty or whitespace-only `--image` is a usage error (exit 2). With no `--image`, the check runs on a fixture that `verification/unit/common/mem_fixtures.tcl` generates under `build/`. Fixtures are never committed.
 
 ## Runner self-test
 
@@ -134,10 +134,10 @@ The check fails if the image is malformed (it reports the line and the reason) o
 It also checks the following:
 
 - an unknown test name and an empty selection
-- `--image` on a path with spaces
+- `--image` on a path with spaces, an empty or whitespace-only `--image`, and no `--image`
 - the guard against a simulator that exits without a RESULT line
 
-It then confirms that the normal regression still passes. These negative tests load only with `--include-negative` and are never part of `all`.
+It then confirms that the normal regression still passes: at least one test selected, none failed, and as many passed as selected. No test count is hardcoded, so adding a test needs no change here. These negative tests load only with `--include-negative` and are never part of `all`.
 
 ## Files
 

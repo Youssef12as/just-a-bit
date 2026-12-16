@@ -322,6 +322,9 @@ proc runner::main {args} {
                 if {$i >= [llength $args]} {
                     usage_error "-image needs a file name"
                 }
+                if {[string trim [lindex $args $i]] eq ""} {
+                    usage_error "-image path is empty"
+                }
                 set image [file normalize [lindex $args $i]]
             }
             -negative {
