@@ -22,7 +22,7 @@ Use these exact ports in listed group order. Each name is std_logic unless follo
 
 Both entities consume the same external unified_ram.q. Instantiate exactly one unmodified RAM in the integration harness. No RAM inside either entity. No duplicate q register. id_header(0) is INT index. No extra debug pins. out_we qualifies out_port during WB, with stable ALU data for the sampling edge. The eventual external output latch belongs to the top level.
 
-## Timing rules
+## Cycle-by-cycle behavior
 
 - Frontend owns the registered header and its address. id_valid means an admitted header even while waiting for Word 2. Backend returns two_word, is_swap, is_halt, sw_int directly from header decode and load_stall from registered producers. These five outputs must never depend on issue or immediate availability. Qualify them with id_valid in frontend. Header address P gives id_next_pc=P+1 or P+2 modulo 4096. Take id_imm from the matching reply low 16 bits on issue, otherwise drive zero when unused. Retain the low 12-bit target separately in backend.
 - issue means capture one live micro-op at this edge. Require valid header, operands ready, matching second word if needed, and no older cancellation. INT and HLT are handled by frontend without issue. NOP may issue with zero effects. SWAP issues twice on consecutive eligible edges. Hold its header across step 0. No new instruction between steps. Only a squash or reset cancels an admitted pair. Frontend must block issue on return request, return reply, branch redirect or reset. No hold on backend. A missing issue injects zero controls.
@@ -35,7 +35,13 @@ Both entities consume the same external unified_ram.q. Instantiate exactly one u
 
 Run python scripts/run_tests.py list and all before and after. Record actual baseline names and counts, tool versions, commands, seeds and first failure details. Add only local tests.tcl registrations, finite timeouts, independent expected values, exact tb_pass markers and deterministic regressions. Do not suppress assertions or warnings. Save generated evidence in ignored build/. Include a short results.md in your test folder with a cycle trace and limitations. Submit one PR per owner. Obtain the team owner's approval for commit titles before committing. Never merge automatically.
 
-Use local ModelSim and available Quartus. If available, fit a clocked wrapper on 5CSEMA5F31C6, seed 1, 100 MHz, same constraints for alternatives. Report ALMs, regs, DSP, RAM blocks, setup and hold, tool version and any unconstrained paths. Measure before optimizing. Keep the simplest correct implementation if evidence is inconclusive. No DSP or extra stage. Do not sum wrapper area or compare different versions as competitors. No full-CPU ranking claim.
+## Area-first selection
+
+Use ModelSim RTL testbenches to verify values, cycle counts, hazards, RAM latency and all side effects. Preserve the six stages. Require the clean regression to pass before selecting an optimization.
+
+For development, fit a clocked wrapper on 5CSEMA5F31C6 using installed Quartus and seed 1. Among correct, eligible designs meeting the implementation contract, prefer fewer fitted ALMs. Break ties with fewer total registers. Compare within the same tool build and wrapper. Keep physical timing diagnostic. There is no 100 MHz acceptance threshold for this phase. Preserve lower-area candidates even when they miss an exploratory clock target. Document any physical limitation and investigate hold violations or incorrect constraints separately. Avoid extra stages or hardware solely to raise Fmax.
+
+For final evaluation, follow Architecture_Project_F26.pdf pp. 3–4. Run the supplied programs from RAM starting at PC=M[0] with the full CPU testbench and prepare a clean ModelSim waveform .do file. Verify programming-file generation, nonzero M10K usage and a full static-prediction compilation with default settings in Quartus Prime Lite 16.1.0.196. Record ALMs and total registers from Flow Summary. Never sum wrapper estimates. Keep DSP variants experimental pending course clarification and an integrated comparison.
 
 ## Joint review after both PRs
 
