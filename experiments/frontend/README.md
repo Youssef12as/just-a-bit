@@ -32,9 +32,10 @@ Integrates `cpu_frontend` with the unmodified `rtl/memory/unified_ram.vhd`, `rtl
 
 ## 3. Selection Decision
 
-- **Selected for production (`rtl/fetch/frontend/cpu_frontend.vhd`): `fe_shared_addsub`**.
+- **Selected for production (`rtl/fetch/frontend/cpu_frontend.vhd`): `fe_shared_addsub`** *(full CPU selection remains open pending integrated compilation)*.
   - Replaces three separate 12-bit `+1`/`-1` adders with **one shared 12-bit add/sub unit** (`pc_step_s`, exploiting mutual exclusion between fetch/2-word `+1` and HW preemption `-1` rollback) and omits redundant synchronous reset muxes on data-only registers (`id_pc_p1_r`, `sw_idx_r`).
-  - Saves **14 wrapper ALMs (-10.2%)** and **12.5 entity ALMs (-14.6%, -21 comb ALUTs)** standalone while keeping the exact same **52 synthesized registers** (`+2` post-fit FFs are automatic Quartus router routability duplicates), and also wins RAM-integrated ALMs (`133` vs `134` vs `157`).
+  - **Standalone savings (Quartus 25.1std, 0 M10Ks):** `-14` wrapper ALMs (`137 -> 123`, `-10.2%`) and `-12.5` entity ALMs (`85.4 -> 72.9`, `-14.6%`, `-21` comb ALUTs) at identical `52` synthesized FFs (`+2` post-fit FFs are automatic Quartus router duplicates).
+  - **RAM-integrated savings (16 M10Ks = `131,072` bits):** `-1` wrapper ALM (`134 -> 133`) in Quartus `25.1std.0` (and independently confirmed at `-2` ALMs / `-1` register, `134/224 -> 132/223`, in Quartus `20.1.1`).
   - Zero DSPs, zero hold violations (`+0.173 ns` standalone / `+0.171 ns` with RAM), clean 16-M10K inference (`131,072` bits), and diagnostic Fmax well above 100 MHz (`161.55 MHz` standalone / `120.11 MHz` with RAM).
 - **Rejected: `fe_one_pc`**. Eliminating `id_pc_p1_r` saves 12 synthesized FFs (`52 -> 40`) but adds three combinational PC offsets (`+1`, `-1`, `-2`) and address-reconstruction muxes, increasing area by **+24 ALMs** (+59 ALUTs standalone / +56 ALUTs with RAM) over `fe_shared_addsub`. Under the ALM-first policy, this trade-off is rejected.
 - **Note on final course ranking:** Final ranking evidence requires compiling the full integrated static-prediction processor in **Quartus Prime Lite 16.1.0.196** (not installed locally). All production RTL is strictly VHDL-93 portable.

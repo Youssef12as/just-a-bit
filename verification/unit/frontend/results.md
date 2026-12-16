@@ -10,7 +10,7 @@
 | **Shared Files / 2A Entities Touched** | **None** (`rtl/common/*`, `rtl/decode/*`, `rtl/execute/*`, `rtl/hazards/*`, `rtl/memory/*`, `assembler/*`, `scripts/*` untouched) |
 | **Port Audit (`interface_contract.md`)** | Verified exact 1-to-1 match on entity name (`cpu_frontend`), all 32 ports, exact group order (`clk, rst, hwint, ram_q, ram_addr, ram_we, ram_wdata, halted`, frontend->backend bundle `id_valid..wb_read_valid`, backend->frontend bundle `two_word..sp_addr`), directions, and types (`addr_t`, `word_t`, `header_t`, `imm_t`). |
 | **Combinational Loop Audit** | `id_valid`, `id_header`, `swap_step`, `mem_owner_r`, `fsm_state_r`, `in_isr_r`, `hw_pending_r`, `sw_pending_r` are strictly registered. Frontend ignores `two_word/is_swap/is_halt/sw_int/load_stall` when `id_valid='0'`. `issue`, `fsm_push`, `ram_addr/we/wdata` never feed back to `id_valid` or `id_header`. Zero combinational cycles across the `cpu_frontend <-> cpu_backend` boundary. |
-| **Assumptions & Provisional Policies** | Working assumptions A04, A06, A07, A08 from `docs/decisions/architecture_updates.md` and `docs/phases/02B/interface_contract.md`: (1) Non-nested interrupt handlers (`in_isr_r` blocks nested push from `fsm_push` through `RTI` reply; new `hwint` pulses coalesce in `hw_pending_r`; plain `RET` does not end a handler; pending HW triggers immediately after `RTI` reply before admitting work at the restored PC, with no push on the restore edge). (2) Provisional HLT collision policy (`F10`): pending HW before HLT commits resumes at HLT (`P`); HW after committed halt is ignored until `rst`. (3) Static not-taken only for Phase 2B. |
+| **Assumptions & Provisional Policies** | Working assumptions A04, A06, A07, A08 from `docs/decisions/architecture_updates.md` and `docs/phases/02B/interface_contract.md`: (1) Non-nested interrupt handlers (`in_isr_r` blocks nested push from `fsm_push` through `RTI` reply; new `hwint` pulses coalesce in `hw_pending_r`; plain `RET` does not end a handler; pending HW triggers immediately after `RTI` reply before admitting work at the restored PC, with no push on the restore edge). **Nested software `INT` inside an active ISR is excluded under A04:** an unflushed nested `INT` sets `sw_pending_r='1'` while `in_isr_r='1'`, preserving `Shadow_CCR` but blocking fetch indefinitely. Rather than adding hardware without a confirmed ISA rule, `tb_fe_stress_seeded` includes a simulation-only diagnostic assertion for any surviving non-squashed nested `INT` once older redirects resolve (never flagging a speculative `INT` during squash). (2) Provisional HLT collision policy (`F10`): pending HW before HLT commits resumes at HLT (`P`); HW after committed halt is ignored until `rst`. (3) Static not-taken only for Phase 2B. |
 | **Limitations / Unrun Checks** | (1) External course PDF (`Architecture_Project_F26.pdf`) and team `.drawio` schematic were not present in the local workspace; all checks were verified against `docs/architecture/00–05`, `docs/decisions/architecture_updates.md`, `docs/interfaces/component_interfaces.md`, and `docs/phases/02B/`. (2) Final course ranking requires Quartus Prime Lite `16.1.0.196` (not installed locally) on the full integrated CPU. (3) Joint review tests `J1–J5` require combining this branch with `feat/005-pipeline-backend` (peer branch). |
 
 ---
@@ -100,35 +100,46 @@
 | **F8** | `tb_fe_redirects_control` | Directed | Redirect to in-flight address `0x301`: discards stale reply at T, re-requests `0x301` at T+1, admits T+2, issues once at T+3 | **PASS** |
 | **F9** | `tb_fe_interrupts_halt` | Directed | 2 coalesced HW pulses + plain RET inside ISR: no premature push; after RTI reply pushes `0x281` once | **PASS** |
 | **F10** | `tb_fe_interrupts_halt` | Directed (provisional) | (a) HW before HLT commit saves `0x2A0` & resumes at HLT; (b) HW after committed halt ignored until reset | **PASS** |
-| **Stress** | `tb_fe_stress_seeded` | Seed `20261` (2000 active cyc) | 803 issues, 78 SWAP pairs, 240 2-word, 38 load stalls, 953 fetch gaps, 37 branches, 60 rd, 80 wr, 24 RET, 58 RTI, 37 HW, 8 SW0, 15 SW1, 7 HW>SW, 9 HW-in-ISR, 2 resets; 0 mismatches | **PASS** |
-| **Stress** | `tb_fe_stress_seeded` | Seed `20262` (2000 active cyc) | 802 issues, 58 SWAP pairs, 271 2-word, 32 load stalls, 965 fetch gaps, 40 branches, 64 rd, 76 wr, 25 RET, 49 RTI, 29 HW, 7 SW0, 15 SW1, 3 HW>SW, 4 HW-in-ISR, 2 halts, 4 resets; 0 mismatches | **PASS** |
+| **Stress** | `tb_fe_stress_seeded` | Seed `20261` (2000 active cyc) | 803 issues, 78 SWAP pairs, 240 2-word, 38 load stalls, 620 pure fetch gaps, 358 ctrl/vector/drain waits, 37 branches, 60 rd, 80 wr, 24 RET, 58 RTI, 37 HW, 8 SW0, 15 SW1, 7 HW>SW, 9 HW-in-ISR, 2 resets; every edge checks RAM WE & reference-owned write addr/data, reset outside preload mux, and rising `halted`; 0 mismatches | **PASS** |
+| **Stress** | `tb_fe_stress_seeded` | Seed `20262` (2000 active cyc) | 802 issues, 58 SWAP pairs, 271 2-word, 32 load stalls, 648 pure fetch gaps, 347 ctrl/vector/drain waits, 40 branches, 64 rd, 76 wr, 25 RET, 49 RTI, 29 HW, 7 SW0, 15 SW1, 3 HW>SW, 4 HW-in-ISR, 2 halts (rising `halted` verified against live `OPC_HLT` + drained backend), 4 resets; 0 mismatches | **PASS** |
+| **Extended Stress (Review)** | Independent review run | 16 seeds (`1001–1016`, 10k cyc each = 160k cyc) | Independent reviewer verified patched write-check stress across 160,000 cycles on clean production RTL (`816a7f0`) | **PASS** |
 | **J1–J5** | Joint review | — | Pending peer backend branch (`feat/005-pipeline-backend`) integration | **UNRUN** |
 
 ---
 
-## 4. Fault Injections (`build/faults/` isolated copies against final production RTL)
+## 4. Fault Injections (`build/faults/` isolated copies against unchanged production RTL)
 
 | ID | Mutation (isolated copy) | Failing Check | First Divergence | Exit Code | Clean Rerun |
 | :--- | :--- | :--- | :--- | ---: | :---: |
 | **F-F1** | Drive `wb_read_valid` from `mem_owner_next_s = OWNER_WB_DATA` instead of registered `mem_owner_r = OWNER_WB_DATA` | `tb_fe_fetch_replay` | `597 ns` — `CHECK FAILED: F2: wb_read_valid must assert for stolen MEM read` (0 compile warnings/errors) | `1` | **PASS** |
 | **F-F2** | Omit `id_valid_r <= '0'` inside `elsif branch_redirect = '1'` | `tb_fe_redirects_control` | `127 ns` — `CHECK FAILED: S4a: wrong-path ID and lookahead must both be killed` (0 compile warnings/errors) | `1` | **PASS** |
+| **F-F3** *(review)* | On idle `OWNER_PC_TARGET` reply (`pc_reply_s='1'`), force `ram_we='1'`, `ram_addr=x"D00"`, `ram_wdata=x"BAD0BAD0"` while keeping `mem_owner_next_s=OWNER_NONE` | `tb_fe_stress_seeded` & `tb_fe_fetch_replay` | `14287 ns` (`seed=20261`, `cyc=2`) — `CHECK FAILED: STRESS seed=20261 cyc=2: unexpected RAM write at D00`; also `147 ns` (`F1_PC0`) in `tb_fe_fetch_replay` (0 compile warnings/errors) | `1` | **PASS** |
 
 ---
 
-## 5. Area & Timing Summary (Quartus Prime Lite `25.1std.0 Build 1129`, Cyclone V `5CSEMA5F31C6`, Seed 1)
+## 5. Area & Timing Summary
 
-Command: `quartus_sh -t experiments/frontend/run_quartus_frontend.tcl --seed 1` (VHDL-93, `common.sdc` diagnostic 100 MHz clock). See `experiments/frontend/README.md` for full breakdown.
+Command (local): `quartus_sh -t experiments/frontend/run_quartus_frontend.tcl --seed 1` (Quartus Prime Lite `25.1std.0 Build 1129`, Cyclone V `5CSEMA5F31C6`, VHDL-93, diagnostic 100 MHz SDC). Standalone savings and RAM-integrated savings are labeled separately; full CPU selection remains open pending integrated compilation. See `experiments/frontend/README.md` for full breakdown.
 
-| Target | Wrapper | External RAM M10Ks Included? | Total ALMs | `cpu_frontend` ALMs | Total Regs (Synth / Fit) | DSPs | Block Mem Bits | Setup 85C (10 ns) | Hold 0C | Fmax 85C | Decision |
-| :--- | :--- | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
-| `fe_base` | `synth_wrap_frontend` | No (`0` M10Ks) | 137 | 85.4 | 259 / 267 | 0 | 0 | +3.433 ns | +0.150 ns | 152.28 MHz | Baseline (3 add/sub) |
-| **`fe_shared_addsub`** | `synth_wrap_frontend` | No (`0` M10Ks) | **123** | **72.9** | **259 / 269** | **0** | **0** | **+3.810 ns** | **+0.173 ns** | **161.55 MHz** | **Selected (-14 ALMs / -10.2%)** |
-| `fe_one_pc` | `synth_wrap_frontend` | No (`0` M10Ks) | 147 | 99.6 | 247 / 258 | 0 | 0 | +3.349 ns | +0.161 ns | 150.35 MHz | Rejected (+24 ALMs vs selected) |
-| `fe_base_ram` | `synth_wrap_frontend_ram` | Yes (`16` M10Ks) | 134 | 96.8 | 211 / 227 | 0 | 131,072 | +2.457 ns | +0.173 ns | 132.57 MHz | Baseline + RAM |
-| **`fe_shared_ram`** | `synth_wrap_frontend_ram` | Yes (`16` M10Ks) | **133** | **96.5** | **211 / 228** | **0** | **131,072** | **+1.674 ns** | **+0.171 ns** | **120.11 MHz** | **Selected (-1 ALM, 16 M10Ks)** |
-| `fe_one_pc_ram` | `synth_wrap_frontend_ram` | Yes (`16` M10Ks) | 157 | 122.7 | 199 / 209 | 0 | 131,072 | +2.922 ns | +0.164 ns | 141.28 MHz | Rejected (+24 ALMs vs selected) |
+### 5.1 Matched Quartus `25.1std.0` Measurements (Seed 1, `5CSEMA5F31C6`)
 
-Diagnostic timing notes: Zero hold violations across all corners (`+0.171 ns` worst-case Fast 0C hold slack). Diagnostic setup slack is positive at 100 MHz (`161.55 MHz` standalone, `120.11 MHz` with 16-M10K `unified_ram` + `Control_Unit`). Only non-zero Quartus warnings are expected unconstrained top-level wrapper I/O pins and unused `ram_q_i[16]` (Word 1 unused bit 16 in the standalone wrapper).
+| Target | Wrapper / External RAM | Total ALMs | `cpu_frontend` ALMs | Total Regs (Synth / Fit) | DSPs | Block Mem Bits | Setup 85C (10 ns) | Hold 0C | Fmax 85C | Decision |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
+| `fe_base` | Standalone (`0` M10Ks) | 137 | 85.4 | 259 / 267 | 0 | 0 | +3.433 ns | +0.150 ns | 152.28 MHz | Baseline (3 add/sub) |
+| **`fe_shared_addsub`** | Standalone (`0` M10Ks) | **123** | **72.9** | **259 / 269** | **0** | **0** | **+3.810 ns** | **+0.173 ns** | **161.55 MHz** | **Selected (standalone: -14 wrapper / -12.5 entity ALMs)** |
+| `fe_one_pc` | Standalone (`0` M10Ks) | 147 | 99.6 | 247 / 258 | 0 | 0 | +3.349 ns | +0.161 ns | 150.35 MHz | Rejected (+24 ALMs vs selected) |
+| `fe_base_ram` | +RAM/Decode (`16` M10Ks) | 134 | 96.8 | 211 / 227 | 0 | 131,072 | +2.457 ns | +0.173 ns | 132.57 MHz | Baseline + RAM |
+| **`fe_shared_ram`** | +RAM/Decode (`16` M10Ks) | **133** | **96.5** | **211 / 228** | **0** | **131,072** | **+1.674 ns** | **+0.171 ns** | **120.11 MHz** | **Selected (RAM-integrated: -1 ALM, 16 M10Ks)** |
+| `fe_one_pc_ram` | +RAM/Decode (`16` M10Ks) | 157 | 122.7 | 199 / 209 | 0 | 131,072 | +2.922 ns | +0.164 ns | 141.28 MHz | Rejected (+24 ALMs vs selected) |
+
+### 5.2 Independent Review Confirmation (Quartus `20.1.1`, `5CSEMA5F31C6`, RAM+Decode Integrated)
+
+| Candidate | Wrapper / External RAM | Total ALMs | Total Registers | Notes |
+| :--- | :--- | ---: | ---: | :--- |
+| Baseline (3 add/sub) | Integrated frontend + RAM + decode | 134 | 224 | Independent review measurement (separate Quartus build; not mixed with 25.1std table) |
+| **Shared add/sub** *(kept)* | Integrated frontend + RAM + decode | **132** | **223** | **RAM-integrated: -2 ALMs, -1 register** |
+
+Diagnostic timing notes: Zero hold violations across all corners (`+0.171 ns` worst-case Fast 0C hold slack in Quartus 25.1std). Diagnostic setup slack is positive at 100 MHz (`161.55 MHz` standalone, `120.11 MHz` with 16-M10K `unified_ram` + `Control_Unit`). Only non-zero Quartus warnings are expected unconstrained top-level wrapper I/O pins and unused `ram_q_i[16]` (Word 1 unused bit 16 in the standalone wrapper).
 
 ---
 
@@ -139,7 +150,8 @@ Diagnostic timing notes: Zero hold violations across all corners (`+0.171 ns` wo
   - **After:** `22 passed, 0 failed, 22 selected` (all 18 original tests + 4 new `tb_fe_*` tests; saved in `build/baseline/list_after.txt` and `build/baseline/all_after.txt`). Zero ModelSim compile/sim warnings.
 - **Open Risks & TA Review Items:**
   1. Provisional non-nested ISR policy (`A04` / `F9`: coalesce `hwint` during ISR, service immediately after `RTI` reply) and HLT/HW collision policy (`F10`: pending HW before HLT commit resumes at HLT; committed halt waits for reset) await course staff confirmation.
-  2. Full integrated CPU compilation in **Quartus Prime Lite 16.1.0.196** and joint tests `J1–J5` remain pending peer backend merge.
-  3. On `branch_redirect` with a free RAM port, `cpu_frontend` registers `fetch_pc_r <= branch_pc` with `mem_owner_next = OWNER_NONE` (matching `04_memory_arbiter_and_interrupts.md` sec. 1.2 and saving a 12-bit mux on `ram_addr`), starting target fetch on T+1.
-- **Proposed Commit Title (awaiting team approval):**
-  `Integrate instruction fetch, RAM ownership and interrupt sequencing`
+  2. **Unsupported nested software `INT` (A04):** An unflushed software `INT` executed inside an active ISR (`in_isr_r = '1'`) sets `sw_pending_r = '1'` while `push_common_s` remains blocked, preventing `Shadow_CCR` overwrite but halting fetch indefinitely. A simulation-only diagnostic on surviving non-squashed nested `INT` (implemented in `tb_fe_stress_seeded.vhd`) is preferred over speculative hardware until staff confirms the ISA rule.
+  3. Full integrated CPU compilation in **Quartus Prime Lite 16.1.0.196** (and final full-CPU area ranking) plus joint tests `J1–J5` remain pending peer backend merge.
+  4. On `branch_redirect` with a free RAM port, `cpu_frontend` registers `fetch_pc_r <= branch_pc` with `mem_owner_next = OWNER_NONE` (matching `04_memory_arbiter_and_interrupts.md` sec. 1.2 and saving a 12-bit mux on `ram_addr`), starting target fetch on T+1.
+- **Proposed Follow-Up Commit Title:**
+  `Harden frontend write, halt and wait-accounting checks`

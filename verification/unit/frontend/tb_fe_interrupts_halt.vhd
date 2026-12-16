@@ -284,6 +284,9 @@ begin
       -- Global invariants
       if rst_s = '0' then
         check(not (issue_s = '1' and fsm_push_s = '1'), tag & ": issue/push must not overlap");
+        if mem_write_s = '0' and fsm_push_s = '0' then
+          check(fe_ram_we_s = '0', tag & ": unexpected RAM write at " & h12(fe_ram_addr_s));
+        end if;
         if prev_push then
           -- Cycle immediately after fsm_push MUST be vector read (no push, no write, no issue!)
           check(fsm_push_s = '0', tag & ": no back-to-back fsm_push");

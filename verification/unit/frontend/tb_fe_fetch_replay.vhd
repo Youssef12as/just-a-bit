@@ -336,6 +336,9 @@ begin
       if rst_s = '0' then
         check(not (issue_s = '1' and fsm_push_s = '1'),
               tag & ": issue and fsm_push must be mutually exclusive");
+        if mem_write_s = '0' and fsm_push_s = '0' then
+          check(fe_ram_we_s = '0', tag & ": unexpected RAM write at " & h12(fe_ram_addr_s));
+        end if;
         if issue_s = '0' or two_word_s = '0' then
           check_equal(id_imm_s, x"0000", tag & ": unused id_imm must be 0");
         end if;

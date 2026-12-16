@@ -14,8 +14,11 @@
 --     validates every issued instruction (header, imm, next_pc, step), every
 --     RAM read/write, every interrupt push PC & vector, restore_rti, and
 --     bounded forward progress without calling DUT internal logic.
---   * Explicitly separates load_stall cycles from fetch_gap cycles and asserts
---     nonzero coverage across all required transitions.
+--   * Explicitly separates load_stall, pure fetch_gap, and control/drain/vector
+--     wait cycles, checks RAM write enable and reference-owned address/payload
+--     on every active edge, checks reset outside the preload mux, validates
+--     rising halted against live HLT + drained backend, and asserts nonzero
+--     coverage across all required transitions.
 -------------------------------------------------------------------------------
 library ieee;
 use ieee.std_logic_1164.all;
@@ -270,11 +273,14 @@ begin
     variable arch_vec_exp   : boolean;
     variable arch_vec_addr  : addr_t;
     variable arch_vec_tgt   : addr_t;
+    variable arch_pc_rep    : boolean;
     variable arch_ccr       : std_logic_vector(2 downto 0);
     variable arch_shadow    : std_logic_vector(2 downto 0);
     variable arch_ret_pend  : boolean;
     variable arch_ret_is_rti: boolean;
     variable arch_ret_tgt   : addr_t;
+    variable prev_halted    : std_logic;
+    variable prev_halt_ok   : boolean;
 
     -- Coverage counters
     variable c_active        : natural;
@@ -283,6 +289,7 @@ begin
     variable c_two_word      : natural;
     variable c_load_stalls   : natural;
     variable c_fetch_gaps    : natural;
+    variable c_ctrl_waits    : natural;
     variable c_branches      : natural;
     variable c_mem_reads     : natural;
     variable c_mem_writes    : natural;
@@ -463,13 +470,19 @@ begin
       arch_swp_step   := '0';
       arch_in_isr     := false;
       arch_hw_pend    := false;
-      arch_vec_exp    := false;
+      arch_vec_exp    := true;
+      arch_vec_addr   := x"000";
+      arch_vec_tgt    := gold_ram(0)(ADDR_WIDTH-1 downto 0);
+      arch_pc_rep     := false;
       arch_ret_pend   := false;
       arch_ret_is_rti := false;
       arch_ccr        := "000";
       arch_shadow     := "000";
+      prev_halted     := '0';
+      prev_halt_ok    := false;
       stagnation      := 0;
 
+      init_en_s         <= '0';
       hwint_s           <= '0';
       load_stall_s      <= '0';
       branch_redirect_s <= '0';
@@ -483,11 +496,19 @@ begin
       backend_empty_s   <= '1';
       sp_addr_s         <= x"FFF";
 
+      -- Check reset behavior explicitly outside the preload mux (init_en_s = '0')
       rst_s <= '1';
-      wait until rising_edge(clk_s);
-      wait for 1 ns;
-      wait until rising_edge(clk_s);
-      wait for 1 ns;
+      for r_cyc in 1 to 2 loop
+        wait for 1 ns;
+        check(fe_ram_we_s = '0',     "STRESS reset: fe_ram_we must be 0 during rst");
+        check(issue_s = '0',         "STRESS reset: issue must be 0 during rst");
+        check(fsm_push_s = '0',      "STRESS reset: fsm_push must be 0 during rst");
+        check(restore_rti_s = '0',   "STRESS reset: restore_rti must be 0 during rst");
+        check(wb_read_valid_s = '0', "STRESS reset: wb_read_valid must be 0 during rst");
+        check(halted_s = '0',        "STRESS reset: halted must be 0 during rst");
+        wait until rising_edge(clk_s);
+        wait for 1 ns;
+      end loop;
       rst_s <= '0';
       wait for 1 ns;
     end procedure;
@@ -508,10 +529,14 @@ begin
     variable cur_op_v      : opcode_t;
     variable cur_idx_v     : std_logic;
     variable exp_2w_v      : boolean;
-    variable push_is_hw_v  : boolean;
+    variable exp_push_pc_v : addr_t;
+    variable is_ctrl_wait_v: boolean;
+    variable was_vec_cyc_v : boolean;
+    variable was_pc_rep_v  : boolean;
     variable made_progress : boolean;
     variable take_cond_v   : boolean;
     variable halt_hold_cnt : natural;
+    variable halt_ok_now_v : boolean;
 
   begin
     for s_idx in SEEDS'range loop
@@ -521,6 +546,7 @@ begin
       c_two_word      := 0;
       c_load_stalls   := 0;
       c_fetch_gaps    := 0;
+      c_ctrl_waits    := 0;
       c_branches      := 0;
       c_mem_reads     := 0;
       c_mem_writes    := 0;
@@ -652,7 +678,42 @@ begin
                 "STRESS cyc=" & integer'image(cyc) & ": spurious wb_read_valid");
         end if;
 
+        -- Check rising halted against live HLT at arch_pc and drained backend
+        if prev_halted = '0' and halted_s = '1' then
+          check(prev_halt_ok,
+                "STRESS seed=" & integer'image(SEEDS(s_idx)) & " cyc=" & integer'image(cyc) &
+                ": rising halted without live HLT at arch_pc and drained backend");
+          check(gold_ram(to_integer(unsigned(arch_pc)))(WORD_OPCODE_HI downto WORD_OPCODE_LO) = OPC_HLT,
+                "STRESS seed=" & integer'image(SEEDS(s_idx)) & " cyc=" & integer'image(cyc) &
+                " arch_pc=" & h12(arch_pc) & ": rising halted requires OPC_HLT at arch_pc");
+          check(backend_empty_s = '1',
+                "STRESS cyc=" & integer'image(cyc) & ": rising halted requires backend_empty=1");
+        end if;
+        if halted_s = '1' then
+          check(fe_ram_we_s = '0', "STRESS: halted must never assert ram_we");
+          check(issue_s = '0',     "STRESS: halted must never assert issue");
+          check(fsm_push_s = '0',  "STRESS: halted must never assert fsm_push");
+          check(id_valid_s = '0',  "STRESS: halted must hold id_valid=0");
+        end if;
+
+        -- Simulation-only diagnostic (A04): nested SW INT inside an active ISR
+        -- is unsupported; flag only a surviving non-squashed nested INT once
+        -- older redirects have resolved.
+        assert not (arch_in_isr and backend_empty_s = '1' and id_valid_s = '1' and sw_int_s = '1'
+                    and not br_redir_v and not mem_ret_v)
+          report "DIAGNOSTIC: surviving nested software INT inside active ISR (excluded by A04)"
+          severity error;
+
         -- Check RTI restore_rti timing & CCR restoration
+        was_pc_rep_v  := arch_pc_rep or arch_ret_pend;
+        was_vec_cyc_v := arch_vec_exp;
+        if arch_pc_rep then
+          check(issue_s = '0',       "STRESS: no issue on vector PC reply");
+          check(fsm_push_s = '0',    "STRESS: no push on vector PC reply");
+          check(restore_rti_s = '0', "STRESS: vector PC reply must not assert restore_rti");
+          arch_pc_rep := false;
+        end if;
+
         if arch_ret_pend then
           if arch_ret_is_rti then
             check(restore_rti_s = '1',
@@ -674,16 +735,17 @@ begin
                 "STRESS cyc=" & integer'image(cyc) & ": unexpected restore_rti outside RTI reply");
         end if;
 
-        -- Check vector read cycle immediately following fsm_push
+        -- Check vector read cycle (after reset or immediately following fsm_push)
         if arch_vec_exp then
           check_equal(fe_ram_addr_s, arch_vec_addr,
-                      "STRESS cyc=" & integer'image(cyc) & ": wrong interrupt vector address");
+                      "STRESS cyc=" & integer'image(cyc) & ": wrong vector address");
           check(fe_ram_we_s = '0', "STRESS: vector read must have we=0");
           check(fsm_push_s = '0',  "STRESS: no push on vector read cycle");
           check(issue_s = '0',     "STRESS: no issue on vector read cycle");
           arch_pc       := arch_vec_tgt;
           arch_swp_step := '0';
           arch_vec_exp  := false;
+          arch_pc_rep   := true;
         end if;
 
         -- Check MEM requests on RAM port
@@ -763,10 +825,21 @@ begin
             arch_pc := addr_add(arch_pc, 1);
           end if;
         else
-          -- Classify non-issue cycles explicitly (load stall vs fetch gap)
+          -- Classify non-issue cycles cleanly:
+          --   load_stalls : valid ID header held by backend load_stall
+          --   ctrl_waits  : vector read, PC target reply, or interrupt/HLT drain wait
+          --   fetch_gaps  : fetch fill, Word-2 wait, or stolen-port replay gap
+          cur_word_v := gold_ram(to_integer(unsigned(arch_pc)));
+          cur_op_v   := cur_word_v(WORD_OPCODE_HI downto WORD_OPCODE_LO);
+          is_ctrl_wait_v := was_vec_cyc_v or was_pc_rep_v
+                            or (arch_hw_pend and not arch_in_isr)
+                            or (cur_op_v = OPC_INT)
+                            or (cur_op_v = OPC_HLT);
           if halted_s = '0' and not br_redir_v and not mem_ret_v and fsm_push_s = '0' then
             if id_valid_s = '1' and ld_stall_v = '1' then
               c_load_stalls := c_load_stalls + 1;
+            elsif is_ctrl_wait_v then
+              c_ctrl_waits := c_ctrl_waits + 1;
             elsif id_valid_s = '0' or (two_word_s = '1' and ld_stall_v = '0') then
               c_fetch_gaps := c_fetch_gaps + 1;
             end if;
@@ -784,6 +857,7 @@ begin
         end if;
 
         -- Check fsm_push against independent arch_pc & HW/SW priority!
+        exp_push_pc_v := (others => '0');
         if fsm_push_s = '1' then
           made_progress := true;
           check(backend_empty_s = '1', "STRESS: fsm_push requires backend_empty=1");
@@ -799,7 +873,8 @@ begin
 
           if arch_hw_pend then
             -- HW wins (even if arch_pc points to INT or HLT!)
-            check_equal(fe_ram_wdata_s(11 downto 0), arch_pc,
+            exp_push_pc_v := arch_pc;
+            check_equal(fe_ram_wdata_s(11 downto 0), exp_push_pc_v,
                         "STRESS seed=" & integer'image(SEEDS(s_idx)) & " cyc=" & integer'image(cyc) &
                         ": HW fsm_push saved PC mismatch");
             if cur_op_v = OPC_INT then
@@ -815,7 +890,8 @@ begin
             check(cur_op_v = OPC_INT,
                   "STRESS seed=" & integer'image(SEEDS(s_idx)) & " cyc=" & integer'image(cyc) &
                   " arch_pc=" & h12(arch_pc) & ": unexpected SW push when arch_pc is not INT");
-            check_equal(fe_ram_wdata_s(11 downto 0), addr_add(arch_pc, 1),
+            exp_push_pc_v := addr_add(arch_pc, 1);
+            check_equal(fe_ram_wdata_s(11 downto 0), exp_push_pc_v,
                         "STRESS cyc=" & integer'image(cyc) & ": SW fsm_push must save P+1");
             arch_vec_exp := true;
             if cur_idx_v = '0' then
@@ -853,10 +929,31 @@ begin
         -----------------------------------------------------------------------
         -- 3. COMPUTE NEXT MOCK BACKEND PIPELINE STATE & APPLY CLOCK EDGE
         -----------------------------------------------------------------------
-        -- Update golden RAM mirror on any actual write at this edge
-        if fe_ram_we_s = '1' then
-          gold_ram(to_integer(unsigned(fe_ram_addr_s))) := fe_ram_wdata_s;
+        -- Only a checked interrupt push or a live MEM store can write.
+        if fsm_push_s = '1' or (mem_s.valid and mem_s.mem_wr) then
+          check(fe_ram_we_s = '1', "STRESS: missing RAM write");
+        else
+          check(fe_ram_we_s = '0',
+                "STRESS seed=" & integer'image(SEEDS(s_idx)) & " cyc=" & integer'image(cyc) &
+                ": unexpected RAM write at " & h12(fe_ram_addr_s));
         end if;
+        -- Reference model owns BOTH address and payload for golden RAM updates.
+        if fsm_push_s = '1' then
+          gold_ram(to_integer(sp_r)) := x"00000" & exp_push_pc_v;
+        elsif mem_s.valid and mem_s.mem_wr then
+          gold_ram(to_integer(unsigned(mem_s.ea))) := mem_s.wdata;
+        end if;
+
+        -- Record whether this edge is legally eligible to commit HLT on next cycle
+        halt_ok_now_v := (halted_s = '0')
+                         and (backend_empty_s = '1')
+                         and (not (mem_s.valid and (mem_s.mem_rd or mem_s.mem_wr)))
+                         and (not br_redir_v)
+                         and (not was_vec_cyc_v)
+                         and (not was_pc_rep_v)
+                         and (not (arch_hw_pend and (not arch_in_isr)))
+                         and (arch_swp_step = '0')
+                         and (gold_ram(to_integer(unsigned(arch_pc)))(WORD_OPCODE_HI downto WORD_OPCODE_LO) = OPC_HLT);
 
         -- SP update (priority: fsm_push > surviving EX2 stack op)
         sp_next_v  := sp_r;
@@ -927,6 +1024,8 @@ begin
         end if;
 
         wait until rising_edge(clk_s);
+        prev_halted  := halted_s;
+        prev_halt_ok := halt_ok_now_v;
         ex1_s := next_ex1;
         ex2_s := next_ex2;
         mem_s := next_mem;
@@ -942,6 +1041,7 @@ begin
              " two_word=" & integer'image(c_two_word) &
              " load_stalls=" & integer'image(c_load_stalls) &
              " fetch_gaps=" & integer'image(c_fetch_gaps) &
+             " ctrl_waits=" & integer'image(c_ctrl_waits) &
              " branches=" & integer'image(c_branches) &
              " mem_rd=" & integer'image(c_mem_reads) &
              " mem_wr=" & integer'image(c_mem_writes) &
@@ -962,7 +1062,8 @@ begin
       check(c_swap_pairs > 5,   "COVERAGE: SWAP pairs exercised");
       check(c_two_word > 50,    "COVERAGE: 2-word ops exercised");
       check(c_load_stalls > 10, "COVERAGE: load stalls exercised");
-      check(c_fetch_gaps > 50,  "COVERAGE: fetch gaps distinguished");
+      check(c_fetch_gaps > 50,  "COVERAGE: pure fetch gaps exercised");
+      check(c_ctrl_waits > 50,  "COVERAGE: control/vector/drain waits tracked separately");
       check(c_branches > 15,    "COVERAGE: branch redirects exercised");
       check(c_mem_reads > 15,   "COVERAGE: MEM reads exercised");
       check(c_mem_writes > 15,  "COVERAGE: MEM writes exercised");
