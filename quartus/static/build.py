@@ -32,6 +32,8 @@ DEVICE = "5CSEMA5F31C6"
 TOP = "processor"
 MAIN_RAM_BITS = 4096 * 32
 PINS = 3 + 32 + 32   # clk, rst, hwint, in_port, out_port
+DEFAULT_OUT = ROOT / "build" / "quartus" / "static"
+MARKER = ".made_by_quartus_static_build"
 
 
 def quartus(tool):
@@ -73,13 +75,26 @@ def git(*args):
     return run.stdout.decode().strip() if run.returncode == 0 else "unknown"
 
 
-def clean(out):
-    out = out.resolve()
-    if ROOT / "build" not in out.parents:
-        raise SystemExit(f"output folder must be inside {ROOT / 'build'}")
-    shutil.rmtree(out, ignore_errors=True)
-    out.mkdir(parents=True)
-    return out
+def clean(out, owned=False):
+    """Empty an output folder. All checks come before the first deletion.
+
+    owned is for the fixed folders of these scripts. They must not be reached
+    through a link. Any other folder is emptied only if an earlier build made it.
+    """
+    resolved = out.resolve()
+    if ROOT / "build" not in resolved.parents:
+        raise SystemExit(f"output folder must be inside {ROOT / 'build'}: {out}")
+    if owned and resolved != out:
+        raise SystemExit(f"output folder is reached through a link: {out}")
+    if resolved.exists():
+        if not resolved.is_dir():
+            raise SystemExit(f"output folder is a file: {out}")
+        if not owned and not (resolved / MARKER).is_file() and any(resolved.iterdir()):
+            raise SystemExit(f"{out} holds files that this script did not create. Choose a new folder")
+        shutil.rmtree(resolved)
+    resolved.mkdir(parents=True)
+    (resolved / MARKER).write_text("The next build into this folder deletes its content.\n")
+    return resolved
 
 
 def create_project(tree, files, out, seed=1, extra=()):
@@ -157,10 +172,10 @@ def read_results(out, files, started):
     return result, [name for name, ok in checks.items() if not ok]
 
 
-def build(tree=ROOT, out=ROOT / "build" / "quartus" / "static", seed=1, extra=()):
+def build(tree=ROOT, out=DEFAULT_OUT, seed=1, extra=(), owned=False):
     """Compile the sources in tree. Returns (result, failed checks)."""
     files = sources(tree)
-    out = clean(out)
+    out = clean(out, owned)
     create_project(tree, files, out, seed, extra)
     started = time.time() - 2   # file systems may round the time stamp down
     command = [quartus("quartus_sh"), "--flow", "compile", TOP]
@@ -180,9 +195,10 @@ def build(tree=ROOT, out=ROOT / "build" / "quartus" / "static", seed=1, extra=()
 def main():
     parser = argparse.ArgumentParser(description="Compile the static processor with Quartus.")
     parser.add_argument("--seed", type=int, default=1)
-    parser.add_argument("--out", type=Path, default=ROOT / "build" / "quartus" / "static")
+    parser.add_argument("--out", type=Path, default=DEFAULT_OUT,
+                        help="new folder inside build/, or one made by an earlier build, which is replaced")
     args = parser.parse_args()
-    result, failed = build(out=args.out, seed=args.seed)
+    result, failed = build(out=args.out, seed=args.seed, owned=args.out == DEFAULT_OUT)
     for key, value in result.items():
         if key == "entities":
             for name, use in value.items():

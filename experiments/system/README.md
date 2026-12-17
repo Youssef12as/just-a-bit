@@ -9,10 +9,11 @@ Run from the repository root. Simulation needs `vsim` on PATH. Fits need Quartus
 | Command | Purpose |
 |---|---|
 | `python experiments/system/compare.py fit --seeds 1,2,3` | Full Quartus compile of every variant, results in `fit.csv` |
-| `python experiments/system/compare.py sim [--peer REF]` | Full regression per variant. Cycle traces must equal production. `--peer` adds the program suite of a git ref |
+| `python experiments/system/compare.py sim [--peer REF]` | Full regression per variant. Cycle traces must equal production. `--peer` adds the program suite of a git ref, for a checkout without `scripts/cpu` |
 | `python experiments/system/compare.py faults` | Injects known defects and checks which test fails first |
 | `python experiments/system/lockstep.py` | Random programs, variant against production in every cycle. Undefined RAM reads return X |
 | `python experiments/system/netlist.py [VARIANT ...]` | Post-fit netlist against the RTL |
+| `python -m unittest discover -s experiments/system` | Checks that staging and build folders never delete anything else. Needs no tools |
 | `python experiments/system/compare.py stage VARIANT` | Prints the path of a copy for any other test, with `variant.patch` beside it |
 
 Add variant names to run only those. Join names with `+`, for example `rf_sync+early4+dsp_mult`.
@@ -32,6 +33,27 @@ Add variant names to run only those. Join names with `+`, for example `rf_sync+e
 
 `variants.py` holds each change as exact text edits. Staging stops if an old text does not occur
 exactly once, so a change in production cannot silently alter an experiment.
+
+## Folders and safety
+
+Each variant owns `build/experiments/system/<variant>`: the copied sources in `tree`, each fit in its own
+`seedN` beside it. The `lockstep_`, `netlist_` and `fault_` folders follow the same pattern.
+
+- All names and git refs are checked before anything is deleted. Only known variants are accepted.
+- Only the `tree` or output folder of that run is replaced. A folder reached through a link is refused.
+- `quartus/static/build.py --out DIR` accepts a new or empty folder inside `build`, or one that an earlier
+  build made. It refuses a folder with other files. A later build replaces the whole folder, so do not keep
+  notes in it.
+
+## Reading the results
+
+`FAILED` alone is a failed check, so a real difference. `TOOL ERROR` in `compare.py` and `did not run` in
+`lockstep.py` mean that a tool or test did not finish, which says nothing about the design.
+
+**Path length on Windows.** The program suite check `F6_nested_path_regression` nests a run below the staged
+tree. ModelSim cannot start there if the repository path is long: it reports `couldn't open "transcript"` in
+the run's `sim.log`. Use a checkout path of at most 70 characters
+for `sim`. A staged tree path of 128 characters worked, 130 failed.
 
 ## Notes
 

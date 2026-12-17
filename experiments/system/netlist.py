@@ -79,7 +79,7 @@ def program(seed, length=420):
 def check(job):
     name, seed = job
     tree = compare.stage(name, [RAM_EDIT], folder=f"netlist_{name}")
-    folder = quartus_build.clean(tree.parent / "netlist")
+    folder = quartus_build.clean(tree.parent / "netlist", owned=True)
     (folder / "program.asm").write_text(program(seed))
     steps = [("assemble", [sys.executable, str(tree / "assembler/assembler.py"), "program.asm", "-o", "program.mem"])]
 
@@ -128,9 +128,12 @@ def main():
     parser.add_argument("names", nargs="*", metavar="VARIANT")
     parser.add_argument("--seed", type=int, default=20263, help="seed of the random program")
     args = parser.parse_args()
+    names = list(dict.fromkeys(args.names or ["logic", "rf_sync"]))
+    for name in names:   # all names first, so that a typo stops before any work
+        compare.variants.edits(name)
     bad = 0
     with ThreadPoolExecutor(4) as pool:
-        for name, ok, note in pool.map(check, [(n, args.seed) for n in args.names or ["logic", "rf_sync"]]):
+        for name, ok, note in pool.map(check, [(n, args.seed) for n in names]):
             print(f"{'PASS  ' if ok else 'FAILED'} {name:22} {note}", flush=True)
             bad += not ok
     return 1 if bad else 0

@@ -39,7 +39,7 @@ def check(name, seeds):
     tree = compare.stage(variant, extra, folder="lockstep_" + name)
     notes = []
     for seed in seeds:
-        folder = quartus_build.clean(tree.parent / f"seed{seed}")
+        folder = quartus_build.clean(tree.parent / f"seed{seed}", owned=True)
         (folder / "program.asm").write_text(netlist.program(seed, length=700))
 
         def files(paths, base):
@@ -73,10 +73,13 @@ def main():
     parser.add_argument("names", nargs="*", metavar="VARIANT")
     parser.add_argument("--seeds", default="1,2,3", help="seeds of the random programs")
     args = parser.parse_args()
-    seeds = [int(s) for s in args.seeds.split(",")]
+    names = list(dict.fromkeys(args.names or EXPECTED))
+    for name in names:   # all names first, so that a typo stops before any work
+        variants.edits(collision_model(name)[0])
+    seeds = list(dict.fromkeys(int(s) for s in args.seeds.split(",")))
     bad = 0
     with ThreadPoolExecutor(6) as pool:
-        for name, equal, valid, note in pool.map(lambda n: check(n, seeds), args.names or EXPECTED):
+        for name, equal, valid, note in pool.map(lambda n: check(n, seeds), names):
             ok = valid and equal == EXPECTED.get(name, True)
             print(f"{'ok  ' if ok else 'FAIL'} {name} {'is equal' if equal else 'is rejected' if valid else 'did not run'}\n       {note}",
                   flush=True)

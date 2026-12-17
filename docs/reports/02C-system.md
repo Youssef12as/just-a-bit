@@ -11,7 +11,7 @@ Still open: the final grading proof on Quartus 16.1.0.196, which is not installe
 
 | Item | Value |
 |---|---|
-| Base revision | `fc4fef9` (contains `55c0fa3`) plus the files of this change |
+| Base revision | `fc4fef9` (contains `55c0fa3`) plus the files of this change. Combined checks use `main` at `597b6fa` |
 | Source identity | SHA-256 over the 15 RTL files `09b6b190989f…`, printed by every build |
 | Tools | Quartus Prime Lite 20.1.1 Build 720, ModelSim Intel FPGA Starter 2020.1, Python 3.11.4, Windows 11 |
 | Device | 5CSEMA5F31C6, default compiler settings, static not-taken |
@@ -83,8 +83,10 @@ it to the pins would show them. The top-level register therefore captures it onl
 | `run_tests.py all` before | 25 passed, 0 failed |
 | `run_tests.py all` after | 32 passed, 0 failed |
 | Assembler unit tests | 20 passed |
-| Fresh clone plus these files | 32 passed, and the Quartus build gives the same 614 ALMs and 653 registers |
-| Peer program suite from `7f263e0` on this top | 17 of 17 programs, 7 of 7 negative and path checks |
+| Fresh clone of this branch | 32 passed, and the Quartus build gives the same 614 ALMs and 653 registers |
+| This branch merged with `main` at `597b6fa` (contains PR 8) | 37 passed, 0 failed |
+| Program suite of PR 8 on this top | 18 of 18 programs, 22 of 22 negative and regression checks |
+| Staging and output folder safety tests | 13 passed |
 | Post-fit netlist against RTL | 2,606 cycles equal, 411 OUT, 51 interrupt entries |
 
 Each smoke test assembles its program and runs `cpu_system` (loaded through the preload port) and the real
@@ -97,6 +99,14 @@ cycles after HLT.
   a row, and the held value.
 - `warm_reset` resets at 39 different positions. It cancels stores, OUTs, register writes and load replies
   in flight, and must boot again from the unchanged RAM.
+
+The program suite grew during review. Three revisions of it are cited for this top:
+
+| Suite revision | Programs | Run by | Result |
+|---|---|---|---|
+| `7f263e0`, first version | 17 | Author | Passed |
+| `34f5b29`, after the review of PR 8 | 18 | Independent reviewer | Passed |
+| `597b6fa`, merged into `main` (adds the path fix `3197ce5`) | 18 | Author | Passed |
 
 ### Faults injected in a copy
 
@@ -188,9 +198,11 @@ selects `OLD_DATA`, the mode that matches the VHDL, so no undefined value exists
 
 All variants, including both finalists, passed:
 
-1. The full regression and the peer's program suite. Cycle traces are equal to production.
-   `tb_ex_alu_series` is skipped for the DSP variants only, because it reads signals inside the production
-   shifter.
+1. The full regression and the program suite at `597b6fa`. The smoke test traces and all 1,971 cycle-stamped
+   events of the 18 programs are equal to production.
+   **One exception for the DSP variants:** `tb_ex_alu_series` is skipped. It reads `shifted` and `y_op` inside
+   the production ALU, and the DSP versions have no such signals. Nothing else is skipped. Their shift results
+   are covered by `tb_ex_execute_alu`, the program suite and the lockstep test.
 2. Lockstep against production RTL on three random programs, 180,000 cycles in total, with interrupts and
    warm resets (`rf_hint` and `fwd_early` excepted, as they were no longer candidates). Undefined RAM reads
    return X. Each register was written while being read on port A, on port B, on both, and matched with
@@ -199,14 +211,32 @@ All variants, including both finalists, passed:
 
 The same lockstep test rejects the unsafe MLAB version and `rf_sync` with its collision cover removed.
 
+An independent reviewer repeated the seed 1 fits with the same results (614, 493 and 441 ALMs) and the 180,000
+lockstep cycles of both finalists, and found identical traces for all 18 programs.
+
 ### Proposal for a separate change
 
 Apply `rf_sync+early4` to `register_file.vhd` and `cpu_backend.vhd`. This needs the owner's agreement and:
 
-1. `python experiments/system/compare.py stage rf_sync+early4`, then review `variant.patch` in the printed
-   folder's parent.
-2. Two new read outputs on `register_file`. `operand_select` becomes unused and leaves both source lists.
-3. A rerun of all suites on the merged source.
+1. **Review.** `python experiments/system/compare.py stage rf_sync+early4` prints a folder. `variant.patch` is
+   beside it.
+2. **Collision handling stays.** `register_file` gets two read outputs without bypass. The comparison of the WB
+   address with both read addresses moves to `cpu_backend` and must not be dropped.
+3. **EX1 select codes change meaning.** Comments and `component_interfaces.md` must say so:
+
+   | Code | Production | `rf_sync+early4` |
+   |---|---|---|
+   | `00` | Operand captured in ID | Value read from the register file RAM |
+   | `01` | EX2 result | EX2 result |
+   | `10` | Result in MEM | Operand captured in ID: the earlier EX2 result, a value written by WB in that cycle, an immediate or the CALL return address |
+   | `11` | WB data | WB data |
+
+4. **Source lists.** `cpu_backend` no longer uses `operand_select`. Remove the file from the lists that build
+   the whole processor: `quartus/static/sources.txt`, `verification/integration/system_smoke/tests.tcl`,
+   `verification/integration/cpu/tests.tcl`, `verification/unit/backend/tests.tcl`, and in `scripts/cpu`
+   `run_program.py`, `demo_wave.do` and `check_wave_paths.tcl`. **Keep the file and its unit tests** in
+   `verification/unit/execute` and `verification/unit/hazards`, which instantiate it.
+5. **Rerun** all suites on the merged source, then fit the logic and DSP versions again, also on Quartus 16.1.
 
 If the TA accepts DSPs, change the ALU source in a further, separate change. The portable ALU stays as the
 fallback.
@@ -221,11 +251,8 @@ fallback.
 | Carry of SHR | The handout says "updates carry" for SHL only. Both update it here (A02) | Ask the TA |
 | `rst` and `hwint` are used without synchronizers | Safe in simulation, not for push buttons | Decide with the board setup |
 | No pin assignment or clock constraint | The `.sof` is not ready for a board | Add in a separate board project |
+| Long paths on Windows | The suite check `F6_nested_path_regression` runs below the staged tree. ModelSim does not start there (`couldn't open "transcript"`) if the path of that tree is too long: 130 characters failed, 128 worked. This is a tool limit, not a CPU difference. From a long checkout path it failed for all five variants tried, from a short one only for `rf_sync+early4+dsp_rotate`. That variant passes all 22 checks from a shorter folder | Use a short checkout path for `compare.py sim` |
 | Thread count changes the fit | `logic` gives 619 ALMs with one thread, 614 with four or the default | Compare only runs with equal settings |
-
-The peer report at `7f263e0` has three wrong lines. Its code and tests are right. It calls LDM zero-extended,
-but it is sign-extended. For shifts by 32 it says C takes the MSB or LSB, but C is 0. For count 0 it says C
-is 0, but C is kept.
 
 ## 6. Reproduce
 
@@ -235,16 +262,18 @@ From a clean checkout, at the repository root, with `vsim` on PATH:
 python scripts/run_tests.py list
 python scripts/run_tests.py all
 python -m unittest discover -s assembler/tests
+python -m unittest discover -s experiments/system
 python quartus/static/build.py
 
 python experiments/system/compare.py faults
 python experiments/system/lockstep.py
 python experiments/system/compare.py fit --seeds 1,2,3
-python experiments/system/compare.py sim --peer origin/feat/008-program-verification
+python experiments/system/compare.py sim
 python experiments/system/netlist.py logic rf_sync rf_sync+early4 rf_sync+early4+dsp_mult
 ```
 
-The first block takes about seven minutes. The 36 fits take about 10 minutes and the simulations about 20 on
-a 24-thread machine. Quartus is found through `QUARTUS_BIN`, `QUARTUS_ROOTDIR` or PATH.
+The first block takes about seven minutes. The 36 fits take about 10 minutes and the simulations about 40 on
+a 24-thread machine. If the checkout does not contain PR 8, add `--peer origin/main` to `sim`.
+Quartus is found through `QUARTUS_BIN`, `QUARTUS_ROOTDIR` or PATH.
 To give any other test the exact files of a variant, use
 `python experiments/system/compare.py stage VARIANT`.

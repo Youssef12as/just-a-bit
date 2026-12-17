@@ -53,19 +53,46 @@ FIELDS = ["variant", "seed", "alms", "registers", "dsp_blocks", "block_memory_bi
           "register_file", "latches", "fmax_slow_85c_mhz", "hold_slack_ns", "sources_sha256", "checks"]
 
 
+def staging_path(label):
+    """The only folder that staging may delete. Nothing is touched here."""
+    if not re.fullmatch(r"\w+(\+\w+)*", label, re.ASCII):
+        raise SystemExit(f"invalid staging folder {label!r}")
+    tree = OUT / label / "tree"
+    if tree.resolve() != tree:   # OUT is resolved, so only a link can differ
+        raise SystemExit(f"staging folder is reached through a link: {tree}")
+    return tree
+
+
+def peer_files(ref):
+    """The program suite of a git ref, read before anything is deleted."""
+    commit = subprocess.run(["git", "rev-parse", "--verify", "--quiet", "--end-of-options", ref + "^{commit}"],
+                            cwd=ROOT, stdout=subprocess.PIPE).stdout.decode().strip()
+    if not commit:
+        raise SystemExit(f"unknown git ref {ref!r}")
+    archive = subprocess.run(["git", "archive", commit, *PEER_PATHS], cwd=ROOT, stdout=subprocess.PIPE)
+    if archive.returncode:
+        raise SystemExit(f"{ref} ({commit[:7]}) has no program suite")
+    tar = tarfile.open(fileobj=io.BytesIO(archive.stdout))
+    if not all(entry.isfile() or entry.isdir() for entry in tar):
+        raise SystemExit(f"{ref} ({commit[:7]}) has links in the program suite")
+    return tar
+
+
 def stage(name, extra=(), folder=None, peer=None):
-    tree = OUT / (folder or name) / "tree"
-    shutil.rmtree(tree, ignore_errors=True)
+    # Every check comes before the first deletion.
+    changes = variants.edits(name) + list(extra)
+    tree = staging_path(folder or name)
+    suite = peer_files(peer) if peer else None
+    if tree.exists():
+        shutil.rmtree(tree)
     for part in COPIED:
         shutil.copytree(ROOT / part, tree / part, ignore=shutil.ignore_patterns("__pycache__"))
-    if peer:
-        archive = subprocess.run(["git", "archive", peer, *PEER_PATHS], cwd=ROOT, check=True,
-                                 stdout=subprocess.PIPE).stdout
-        with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
-            tar.extractall(tree)
+    if suite:
+        with suite:
+            suite.extractall(tree)
     files = [quartus_build.MANIFEST, quartus_build.SIM_MANIFEST, *quartus_build.sources(tree)]
     before = {f: (tree / f).read_bytes() for f in files}
-    variants.apply(ROOT, tree, variants.edits(name) + list(extra), folder or name)
+    variants.apply(ROOT, tree, changes, folder or name)
     patch = []
     for file, old in before.items():
         new = (tree / file).read_bytes()
@@ -90,6 +117,17 @@ def traces(text):
     return re.findall(r"Note: (tb_sys_\w+ cycle .*|tb_sys_\w+: halted .*|COVERAGE .*|TRACE .*)", text)
 
 
+def program_traces(tree):
+    """Per program: every cycle-stamped event of the peer suite and its summary."""
+    found = {}
+    suite = tree / "build" / "phase2c" / "suite"   # <session>/logic/<program>/<run>/cpu_events.log
+    for file in suite.glob("*/logic/*/*/cpu_events.log"):
+        case = file.relative_to(suite).parts[2]
+        lines = file.read_text(encoding="utf-8", errors="replace").splitlines()
+        found[case] = [line for line in lines if line.startswith(("CYC ", "SUMMARY "))]
+    return found
+
+
 def simulate(name, peer):
     tree = stage(name, peer=peer)
     command = ["scripts/run_tests.py", "all"]
@@ -100,12 +138,23 @@ def simulate(name, peer):
         command = ["scripts/run_tests.py", "run", *(n for n in names if n != "tb_ex_alu_series")]
     code, text = run(command, tree, "regression.log")
     summary = re.search(r"SUMMARY (.* selected)", text)
-    results = [("regression", code == 0, summary[1] if summary else "no summary")]
+    # run_tests.py exits with 1 for a failed check and with 2 to 4 if a test did not finish.
+    results = [("regression", code == 0, (summary[1] if summary else "no summary")
+                + (", TOOL ERROR or timeout" if code > 1 else ""))]
+    programs = {}
     suite = tree / "scripts" / "cpu" / "run_suite.py"
     if suite.is_file():
         code, report = run([str(suite), "--suite", "all"], tree, "program_suite.log")
-        results.append(("program suite", code == 0, f"exit {code}"))
-    return name, results, traces(text)
+        passed = re.search(r"SUITE SUMMARY .*: (\d+/\d+ passed)", report)
+        note = passed[1] if passed else "no summary"
+        failed = re.findall(r"^  (?:(?:NEG|POS) )?(\S+) +FAIL\b.*", report, re.M)
+        if failed:
+            note += ", failed: " + " ".join(failed)
+        if not passed or "FAIL (LAUNCH/TOOL ERROR" in report or "Traceback" in report:
+            note += ", TOOL ERROR"
+        results.append(("program suite", code == 0, f"{note}, exit {code}"))
+        programs = program_traces(tree)
+    return name, results, traces(text), programs
 
 
 def inject(name):
@@ -122,8 +171,9 @@ def inject(name):
 
 def fit(job):
     name, seed = job
+    variants.edits(name)
     folder = OUT / name / f"seed{seed}"
-    result, failed = quartus_build.build(OUT / name / "tree", folder, seed, THREADS)
+    result, failed = quartus_build.build(staging_path(name), folder, seed, THREADS, owned=True)
     row = {key: result.get(key) for key in FIELDS}
     return {**row, "variant": name, "seed": seed, "checks": "; ".join(failed) or "OK"}
 
@@ -136,7 +186,12 @@ def main():
     parser.add_argument("--jobs", type=int, default=5)
     parser.add_argument("--peer", metavar="REF", help="git ref that holds the program suite")
     args = parser.parse_args()
-    names = args.names or DEFAULT
+    names = list(dict.fromkeys(args.names or (variants.FAULTS if args.action == "faults" else DEFAULT)))
+    for name in names:   # all names first, so that a typo stops before any work
+        if args.action != "faults":
+            variants.edits(name)
+        elif name not in variants.FAULTS:
+            raise SystemExit(f"unknown fault {name!r}: use " + ", ".join(variants.FAULTS))
 
     if args.action == "list":
         print(*variants.VARIANTS, sep="\n")
@@ -149,18 +204,25 @@ def main():
     bad = 0
     with ThreadPoolExecutor(args.jobs) as pool:
         if args.action == "faults":
-            for name, ok, test, note in pool.map(inject, args.names or variants.FAULTS):
+            for name, ok, test, note in pool.map(inject, names):
                 print(f"{'ok  ' if ok else 'FAIL'} {name:26} {test:18} {note}", flush=True)
                 bad += not ok
             return 1 if bad else 0
 
         if args.action == "sim":
             names = ["logic"] + [n for n in names if n != "logic"]
-            reference = None
-            for name, results, trace in pool.map(lambda n: simulate(n, args.peer), names):
+            reference = reference_programs = None
+            for name, results, trace, programs in pool.map(lambda n: simulate(n, args.peer), names):
                 reference = reference or trace
+                reference_programs = reference_programs or programs
                 results.append(("cycle trace", bool(trace) and trace == reference,
                                 f"{len(trace)} lines, {'same as' if trace == reference else 'DIFFERS from'} logic"))
+                if any(step == "program suite" for step, _, _ in results):
+                    events = sum(map(len, programs.values()))
+                    same = programs == reference_programs and all(programs.values())
+                    results.append(("program trace", bool(programs) and same,
+                                    f"{len(programs)} programs, {events} events, "
+                                    f"{'same as' if same else 'DIFFERS from'} logic"))
                 for step, ok, note in results:
                     print(f"{name:22} {step:14} {'PASS' if ok else 'FAILED'}  {note}", flush=True)
                     bad += not ok
@@ -168,7 +230,7 @@ def main():
 
         for name in names:
             stage(name)
-        seeds = [int(s) for s in args.seeds.split(",")]
+        seeds = list(dict.fromkeys(int(s) for s in args.seeds.split(",")))
         rows = []
         with open(OUT / "fit.csv", "w", newline="") as out:
             writer = csv.DictWriter(out, FIELDS)
