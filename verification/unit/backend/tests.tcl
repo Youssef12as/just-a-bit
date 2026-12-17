@@ -1,0 +1,28 @@
+# Phase 2B backend tests (docs/phases/02B/claude.md, verification_matrix.md).
+
+set be_sources {
+    rtl/common/cpu_types_pkg.vhd
+    rtl/common/isa_pkg.vhd
+    rtl/decode/instruction_fields.vhd
+    rtl/decode/control_unit.vhd
+    rtl/decode/register_file.vhd
+    rtl/decode/decode_operands.vhd
+    rtl/hazards/dependency_id.vhd
+    rtl/execute/operand_select.vhd
+    rtl/execute/execute_alu.vhd
+    rtl/memory/effective_address.vhd
+    rtl/memory/stack_pointer.vhd
+    rtl/memory/unified_ram.vhd
+    rtl/pipeline/backend/cpu_backend.vhd
+    verification/unit/common/tb_util_pkg.vhd
+    verification/unit/execute/ex_ref_pkg.vhd
+    verification/unit/backend/tb_be_backend.vhd
+}
+
+runner::test tb_be_directed -limit {5 ms} -top tb_be_backend -sources $be_sources \
+    -generics {TEST tb_be_directed SUITE directed SEED 20260}
+foreach seed {20261 20262} {
+    runner::test tb_be_random_$seed -limit {5 ms} -top tb_be_backend -sources $be_sources \
+        -generics [list TEST tb_be_random_$seed SUITE random SEED $seed]
+}
+unset be_sources seed
