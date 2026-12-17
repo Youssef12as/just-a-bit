@@ -1,0 +1,15 @@
+rtl/common/cpu_types_pkg.vhd
+rtl/common/isa_pkg.vhd
+rtl/decode/instruction_fields.vhd
+rtl/decode/control_unit.vhd
+rtl/decode/register_file.vhd
+rtl/decode/decode_operands.vhd
+rtl/hazards/dependency_id.vhd
+rtl/execute/operand_select.vhd
+rtl/execute/execute_alu.vhd
+rtl/memory/effective_address.vhd
+rtl/memory/stack_pointer.vhd
+rtl/memory/unified_ram.vhd
+rtl/pipeline/backend/cpu_backend.vhd
+rtl/fetch/frontend/cpu_frontend.vhd
+rtl/top/processor.vhd
