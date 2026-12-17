@@ -1,0 +1,331 @@
+{
+  "description": "Phase 2C end-to-end processor verification manifest (stimulus separated from independent expected results).",
+  "cases": [
+    {
+      "id": "J1",
+      "suite": "shared",
+      "asm": "verification/programs/phase2c/j1.asm",
+      "max_cycles": 200,
+      "stimulus": [],
+      "expected": {
+        "outs": ["00000000"],
+        "mem_writes": [["104", "0000002A"]],
+        "regs": {"2": "00000100", "3": "0000002A", "4": "00000000", "5": "0000002A"},
+        "sp": "FFF",
+        "ccr": "100",
+        "redirects": 1
+      }
+    },
+    {
+      "id": "J2",
+      "suite": "shared",
+      "asm": "verification/programs/phase2c/j2.asm",
+      "max_cycles": 200,
+      "stimulus": [],
+      "expected": {
+        "outs": ["00000003", "0000000C", "0000000F"],
+        "mem_writes": [],
+        "regs": {"1": "00000003", "2": "0000000C", "3": "00000005", "5": "0000000F"},
+        "sp": "FFF",
+        "ccr": "000",
+        "redirects": 0
+      }
+    },
+    {
+      "id": "J3",
+      "suite": "shared",
+      "asm": "verification/programs/phase2c/j3.asm",
+      "max_cycles": 200,
+      "stimulus": [],
+      "expected": {
+        "outs": ["00000008"],
+        "mem_writes": [["FFF", "00000014"]],
+        "regs": {"1": "00000008"},
+        "sp": "FFF",
+        "ccr": "000",
+        "rets": 1,
+        "redirects": 1
+      }
+    },
+    {
+      "id": "J4",
+      "suite": "shared",
+      "asm": "verification/programs/phase2c/j4.asm",
+      "max_cycles": 250,
+      "stimulus": [
+        "HW_ON_ISSUE_NEXTPC 013"
+      ],
+      "expected": {
+        "outs": ["00000009"],
+        "mem_writes": [["FFF", "00000013"], ["FFF", "00000014"]],
+        "regs": {"1": "00000009"},
+        "sp": "FFF",
+        "ccr": "000",
+        "pushes": 2,
+        "rtis": 2,
+        "redirects": 1
+      }
+    },
+    {
+      "id": "J5",
+      "suite": "shared",
+      "asm": "verification/programs/phase2c/j5.asm",
+      "max_cycles": 200,
+      "stimulus": [],
+      "expected": {
+        "outs": ["0000002B"],
+        "mem_writes": [],
+        "regs": {"0": "0000002A", "1": "0000002B", "2": "00000100"},
+        "sp": "FFF",
+        "ccr": "000",
+        "req_load_stall": true,
+        "req_w2_replay": true,
+        "req_stolen_port": true
+      }
+    },
+    {
+      "id": "P1_all_29",
+      "suite": "extended",
+      "asm": "verification/programs/phase2c/p1_all_29.asm",
+      "max_cycles": 400,
+      "stimulus": [
+        "IN_CYC 0 0000002A"
+      ],
+      "expected": {
+        "outs": ["00000035", "0000002A", "00000014", "0000001E", "0000002A"],
+        "mem_writes": [
+          ["304", "0000002A"],
+          ["FFF", "0000002A"],
+          ["FFF", "0000003E"],
+          ["FFF", "0000003F"]
+        ],
+        "regs": {
+          "0": "0000002A",
+          "1": "0000002A",
+          "2": "00000014",
+          "3": "00000014",
+          "4": "0000001E",
+          "5": "0000002A",
+          "6": "00000035",
+          "7": "00000300"
+        },
+        "sp": "FFF",
+        "ccr": "000",
+        "pushes": 1,
+        "rtis": 1,
+        "rets": 1,
+        "redirects": 5
+      }
+    },
+    {
+      "id": "P1_spares",
+      "suite": "extended",
+      "raw_spares": true,
+      "max_cycles": 200,
+      "stimulus": [],
+      "expected": {
+        "outs": ["00000019"],
+        "mem_writes": [],
+        "regs": {"1": "00000019"},
+        "sp": "FFF",
+        "ccr": "100",
+        "pushes": 0,
+        "redirects": 0
+      }
+    },
+    {
+      "id": "P2_alu_io",
+      "suite": "extended",
+      "asm": "verification/programs/phase2c/p2_alu_io.asm",
+      "max_cycles": 400,
+      "stimulus": [
+        "IN_CYC 0 12345678"
+      ],
+      "expected": {
+        "outs": [
+          "12345678",
+          "FFFFFFFF",
+          "FFFF8000",
+          "00000000",
+          "12340000",
+          "00000000",
+          "FFFF0000",
+          "FFFFFFFF",
+          "00001234",
+          "00000000"
+        ],
+        "mem_writes": [],
+        "regs": {"1": "12345678", "2": "00000000", "3": "FFFF8000", "6": "00000000"},
+        "sp": "FFF",
+        "ccr": "101",
+        "redirects": 9
+      }
+    },
+    {
+      "id": "P3_shifts",
+      "suite": "extended",
+      "asm": "verification/programs/phase2c/p3_shifts.asm",
+      "max_cycles": 600,
+      "stimulus": [],
+      "expected": {
+        "outs": [
+          "80000001",
+          "40000000",
+          "00000002",
+          "80000001",
+          "80000001",
+          "80000001",
+          "80000001",
+          "00000001",
+          "80000000",
+          "00000001",
+          "00000000",
+          "00000000",
+          "00000000",
+          "00000000",
+          "00000000",
+          "00000000",
+          "000000AA"
+        ],
+        "mem_writes": [],
+        "regs": {"5": "000000AA", "7": "80000001"},
+        "sp": "FFF",
+        "ccr": "000",
+        "redirects": 12
+      }
+    },
+    {
+      "id": "P4_branches_squash",
+      "suite": "extended",
+      "asm": "verification/programs/phase2c/p4_branches_squash.asm",
+      "max_cycles": 300,
+      "stimulus": [],
+      "expected": {
+        "outs": ["00000056"],
+        "mem_writes": [["300", "00000055"], ["FFF", "0000003E"]],
+        "regs": {"1": "00000056", "2": "000000EE", "3": "00000000"},
+        "sp": "FFF",
+        "ccr": "000",
+        "pushes": 0,
+        "rets": 1,
+        "redirects": 6
+      }
+    },
+    {
+      "id": "P5_stack_fwd",
+      "suite": "extended",
+      "asm": "verification/programs/phase2c/p5_stack_fwd.asm",
+      "max_cycles": 400,
+      "stimulus": [],
+      "expected": {
+        "outs": [
+          "44440004",
+          "22220002",
+          "11110001",
+          "11110001",
+          "00001001",
+          "F1234567",
+          "F1234567",
+          "00000032",
+          "00000022",
+          "00000777"
+        ],
+        "mem_writes": [
+          ["FFF", "11110001"],
+          ["FFE", "22220002"],
+          ["FFD", "33330003"],
+          ["300", "11110001"],
+          ["308", "F1234567"],
+          ["30C", "F1234567"]
+        ],
+        "regs": {"0": "00000011", "3": "00000777", "4": "F1234567", "5": "00000022"},
+        "sp": "FFF",
+        "ccr": "000"
+      }
+    },
+    {
+      "id": "P6_interrupts",
+      "suite": "extended",
+      "asm": "verification/programs/phase2c/p6_interrupts.asm",
+      "max_cycles": 400,
+      "stimulus": [
+        "HW_IN_ISR_DELAY 2",
+        "HW_ON_SWAP_STEP0",
+        "HW_ON_REDIRECT 023"
+      ],
+      "expected": {
+        "outs": ["00000CE4", "00000014", "0000000A"],
+        "regs": {"1": "00000CE4", "2": "00000014", "3": "0000000A"},
+        "sp": "FFF",
+        "ccr": "000",
+        "pushes": 5,
+        "rtis": 5,
+        "rets": 1,
+        "redirects": 3
+      }
+    },
+    {
+      "id": "P7_out_hold",
+      "suite": "extended",
+      "asm": "verification/programs/phase2c/p7_out_hold.asm",
+      "max_cycles": 200,
+      "stimulus": [],
+      "expected": {
+        "outs": ["00000077", "00000077"],
+        "mem_writes": [],
+        "regs": {"1": "00000077", "3": "000012AC", "4": "00005555"},
+        "sp": "FFF",
+        "ccr": "000"
+      }
+    },
+    {
+      "id": "P7_warm_reset",
+      "suite": "extended",
+      "asm": "verification/programs/phase2c/p7_warm_reset.asm",
+      "max_cycles": 300,
+      "stimulus": [
+        "RST_ON_MEM_WR 3 2"
+      ],
+      "expected": {
+        "outs": ["00001001", "00001001", "55AA55AA"],
+        "mem_writes": [
+          ["300", "00000001"],
+          ["301", "00001001"]
+        ],
+        "regs": {"5": "00001001", "6": "55AA55AA"},
+        "final_mem": ["302", "55AA55AA"],
+        "sp": "FFF"
+      }
+    },
+    {
+      "id": "P8_reloc",
+      "suite": "extended",
+      "asm": "verification/programs/phase2c/p8_reloc.asm",
+      "max_cycles": 200,
+      "stimulus": [],
+      "expected": {
+        "outs": ["0000007B"],
+        "mem_writes": [],
+        "regs": {"1": "00000064", "2": "00000017", "3": "0000007B"},
+        "sp": "FFF",
+        "ccr": "000"
+      }
+    },
+    {
+      "id": "P9_seed_20261",
+      "suite": "p9",
+      "asm": "verification/programs/phase2c/p9_seed_20261.asm",
+      "use_isa_ref": true,
+      "max_cycles": 1500,
+      "stimulus": []
+    },
+    {
+      "id": "P9_seed_20262",
+      "suite": "p9",
+      "asm": "verification/programs/phase2c/p9_seed_20262.asm",
+      "use_isa_ref": true,
+      "max_cycles": 1500,
+      "stimulus": []
+    }
+  ]
+}
