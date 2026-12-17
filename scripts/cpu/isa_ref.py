@@ -89,6 +89,7 @@ class SimResult:
     ccr_cnz: str
     outs: List[int] = field(default_factory=list)
     mem_writes: List[Tuple[int, int]] = field(default_factory=list)
+    wb_writes: List[Tuple[int, int]] = field(default_factory=list)
     pushes: int = 0
     rtis: int = 0
     rets: int = 0
@@ -117,6 +118,7 @@ def simulate_image(
 
     outs: List[int] = []
     mem_writes: List[Tuple[int, int]] = []
+    wb_writes: List[Tuple[int, int]] = []
     pushes = 0
     rtis = 0
     rets = 0
@@ -129,6 +131,11 @@ def simulate_image(
         if r not in regs:
             raise RuntimeError(f"Uninitialized register R{r} read at PC=0x{pc:03X}")
         return regs[r]
+
+    def write_reg(r: int, val: int) -> None:
+        v = val & MASK32
+        regs[r] = v
+        wb_writes.append((r, v))
 
     def set_zn(val: int) -> None:
         nonlocal z, n
@@ -159,31 +166,31 @@ def simulate_image(
             pc = next_pc
         elif op == OPC_NOT:
             res = (~read_reg(ra)) & MASK32
-            regs[rd] = res
+            write_reg(rd, res)
             set_zn(res)
             pc = next_pc
         elif op == OPC_INC:
             s = read_reg(ra) + 1
             res = s & MASK32
-            regs[rd] = res
+            write_reg(rd, res)
             set_zn(res)
             c = 1 if (s >> 32) & 1 else 0
             pc = next_pc
         elif op == OPC_IN:
             val = in_seq[in_idx] & MASK32 if in_idx < len(in_seq) else 0
             in_idx += 1
-            regs[rd] = val
+            write_reg(rd, val)
             pc = next_pc
         elif op == OPC_OUT:
             outs.append(read_reg(ra))
             pc = next_pc
         elif op == OPC_MOV:
-            regs[rd] = read_reg(ra)
+            write_reg(rd, read_reg(ra))
             pc = next_pc
         elif op == OPC_ADD:
             s = read_reg(ra) + read_reg(rb)
             res = s & MASK32
-            regs[rd] = res
+            write_reg(rd, res)
             set_zn(res)
             c = 1 if (s >> 32) & 1 else 0
             pc = next_pc
@@ -191,13 +198,13 @@ def simulate_image(
             a_v = read_reg(ra)
             b_v = read_reg(rb)
             res = (a_v - b_v) & MASK32
-            regs[rd] = res
+            write_reg(rd, res)
             set_zn(res)
             c = 1 if a_v >= b_v else 0  # A03: unsigned no-borrow
             pc = next_pc
         elif op == OPC_AND:
             res = (read_reg(ra) & read_reg(rb)) & MASK32
-            regs[rd] = res
+            write_reg(rd, res)
             set_zn(res)
             pc = next_pc
         elif op == OPC_CMP:
@@ -210,8 +217,8 @@ def simulate_image(
         elif op == OPC_SWAP:
             a_v = read_reg(ra)
             b_v = read_reg(rb)
-            regs[rd] = b_v
-            regs[rb] = a_v
+            write_reg(rd, b_v)
+            write_reg(rb, a_v)
             pc = next_pc
         elif op == OPC_PUSH:
             val = read_reg(rb)
@@ -221,7 +228,7 @@ def simulate_image(
             pc = next_pc
         elif op == OPC_POP:
             sp = (sp + 1) & MASK12
-            regs[rd] = mem[sp]
+            write_reg(rd, mem[sp])
             pc = next_pc
         elif op == OPC_RET:
             sp = (sp + 1) & MASK12
@@ -242,12 +249,12 @@ def simulate_image(
         elif op == OPC_IADD:
             s = read_reg(ra) + sext16(imm16)
             res = s & MASK32
-            regs[rd] = res
+            write_reg(rd, res)
             set_zn(res)
             c = 1 if (s >> 32) & 1 else 0
             pc = next_pc
         elif op == OPC_LDM:
-            regs[rd] = sext16(imm16)
+            write_reg(rd, sext16(imm16))
             pc = next_pc
         elif op == OPC_SHR:
             a_v = read_reg(ra)
@@ -260,7 +267,7 @@ def simulate_image(
                 cnt = imm16 & 0x1F
                 c = (a_v >> (cnt - 1)) & 1
                 res = (a_v >> cnt) & MASK32
-            regs[rd] = res
+            write_reg(rd, res)
             set_zn(res)
             pc = next_pc
         elif op == OPC_SHL:
@@ -274,12 +281,12 @@ def simulate_image(
                 cnt = imm16 & 0x1F
                 c = (a_v >> (32 - cnt)) & 1
                 res = (a_v << cnt) & MASK32
-            regs[rd] = res
+            write_reg(rd, res)
             set_zn(res)
             pc = next_pc
         elif op == OPC_LDD:
             ea = (read_reg(ra) + (imm16 & MASK12)) & MASK12
-            regs[rd] = mem[ea]
+            write_reg(rd, mem[ea])
             pc = next_pc
         elif op == OPC_STD:
             ea = (read_reg(ra) + (imm16 & MASK12)) & MASK12
@@ -331,6 +338,7 @@ def simulate_image(
         ccr_cnz=f"{c}{n}{z}",
         outs=outs,
         mem_writes=mem_writes,
+        wb_writes=wb_writes,
         pushes=pushes,
         rtis=rtis,
         rets=rets,
@@ -493,6 +501,9 @@ def write_expect_file(res: SimResult, path: pathlib.Path) -> None:
     lines.append("CHECK_MEM_WRS")
     for a, d in res.mem_writes:
         lines.append(f"MEM_WR {a:03X} {d:08X}")
+    lines.append("CHECK_WBS")
+    for rd, d in res.wb_writes:
+        lines.append(f"WB {rd} {d:08X}")
     for r in sorted(res.regs.keys()):
         lines.append(f"REG {r} {res.regs[r]:08X}")
     lines.append(f"SP {res.sp:03X}")

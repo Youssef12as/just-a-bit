@@ -20,8 +20,10 @@ from __future__ import annotations
 import argparse
 import json
 import pathlib
+import re
 import shutil
 import sys
+import tempfile
 from typing import Any, Dict, List, Optional, Tuple
 
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
@@ -32,6 +34,40 @@ import run_program  # noqa: E402
 
 REPO_ROOT = run_program.REPO_ROOT
 MANIFEST_PATH = REPO_ROOT / "verification" / "programs" / "phase2c" / "manifest.json"
+
+CANONICAL_EVENT_TAGS = (
+    " ISSUE ",
+    " WB ",
+    " OUT ",
+    " MEM_WR ",
+    " FSM_PUSH ",
+    " RESTORE_RTI ",
+    " MEM_RET ",
+    " REDIRECT ",
+    " W2_REPLAY ",
+    " STOLEN_PORT ",
+    " HALTED ",
+)
+
+
+def validate_manifest_case(case: Dict[str, Any]) -> str:
+    """Validate manifest case ID and relative paths before touching any files."""
+    cid = run_program.validate_safe_id(str(case.get("id", "")), "manifest case id")
+    if not case.get("raw_spares"):
+        asm_rel = case.get("asm")
+        if not asm_rel or not isinstance(asm_rel, str):
+            raise ValueError(f"Case '{cid}' missing valid 'asm' path")
+        asm_p = pathlib.Path(asm_rel)
+        if asm_p.is_absolute() or ".." in asm_p.parts:
+            raise ValueError(f"Case '{cid}' asm path '{asm_rel}' must be a clean repo-relative path")
+        resolved = (REPO_ROOT / asm_p).resolve()
+        try:
+            resolved.relative_to(REPO_ROOT.resolve())
+        except ValueError as exc:
+            raise ValueError(f"Case '{cid}' asm path '{asm_rel}' escapes repository root") from exc
+        if not resolved.is_file():
+            raise FileNotFoundError(f"Case '{cid}' asm source not found: {resolved}")
+    return cid
 
 
 def write_expect_from_manifest(exp: Dict[str, Any], path: pathlib.Path) -> None:
@@ -44,6 +80,10 @@ def write_expect_from_manifest(exp: Dict[str, Any], path: pathlib.Path) -> None:
         lines.append("CHECK_MEM_WRS")
         for a, d in exp["mem_writes"]:
             lines.append(f"MEM_WR {a} {d}")
+    if "wb_writes" in exp:
+        lines.append("CHECK_WBS")
+        for rd, d in exp["wb_writes"]:
+            lines.append(f"WB {int(rd)} {d}")
     for r, val in sorted(exp.get("regs", {}).items(), key=lambda kv: int(kv[0])):
         lines.append(f"REG {r} {val}")
     if "sp" in exp:
@@ -64,8 +104,13 @@ def write_expect_from_manifest(exp: Dict[str, Any], path: pathlib.Path) -> None:
         lines.append("REQ_LOAD_STALL")
     if exp.get("req_w2_replay"):
         lines.append("REQ_W2_REPLAY")
+    if "req_w2_replay_at" in exp:
+        w2_addr, w2_imm = exp["req_w2_replay_at"]
+        lines.append(f"REQ_W2_REPLAY_AT {w2_addr} {w2_imm}")
     if exp.get("req_stolen_port"):
         lines.append("REQ_STOLEN_PORT")
+    if "req_stolen_port_at" in exp:
+        lines.append(f"REQ_STOLEN_PORT_AT {exp['req_stolen_port_at']}")
     if "final_mem" in exp:
         a, d = exp["final_mem"]
         lines.append(f"FINAL_MEM {a} {d}")
@@ -105,23 +150,24 @@ def run_case(
     alu_tag: str,
     alu_path: pathlib.Path,
     top_path: pathlib.Path,
+    backend_path: Optional[pathlib.Path] = None,
     vsim_exe: str,
     work_root: pathlib.Path,
     verbose: bool = False,
 ) -> Tuple[bool, Dict[str, str], str]:
-    cid = case["id"]
-    case_dir = work_root / alu_tag / cid
-    prep_dir = work_root / "_prep" / alu_tag / cid
-    if prep_dir.exists():
-        shutil.rmtree(prep_dir)
-    prep_dir.mkdir(parents=True, exist_ok=True)
+    cid = validate_manifest_case(case)
+    safe_alu_tag = run_program.validate_safe_id(alu_tag, "alu_tag")
+    validated_root = run_program.validate_output_dir(work_root)
+
+    case_dir = validated_root / safe_alu_tag / cid
+    prep_dir = run_program.allocate_fresh_run_dir(validated_root / "_prep" / safe_alu_tag, f"prep_{cid}")
 
     # Prepare input (.asm or raw spares .mem)
     if case.get("raw_spares"):
         input_path = prep_dir / "p1_spares.mem"
         build_p1_spares_mem(input_path)
     else:
-        input_path = REPO_ROOT / case["asm"]
+        input_path = (REPO_ROOT / case["asm"]).resolve()
 
     # Prepare stimulus file
     stim_file: Optional[pathlib.Path] = None
@@ -150,25 +196,100 @@ def run_case(
         run_dir=case_dir,
         alu_source=alu_path,
         top_source=top_path,
+        backend_source=backend_path,
         expect_file=expect_file,
         stim_file=stim_file,
         max_cycles=int(case.get("max_cycles", 400)),
+        require_stim_fired=True,
         vsim_exe=vsim_exe,
         verbose=verbose,
     )
     return rc == 0, summary, log
 
 
-def extract_canonical_events(trace_file: pathlib.Path) -> List[str]:
-    """Extract architectural event lines (OUT, MEM_WR, WB, FSM_PUSH, RESTORE_RTI, HALTED, SUMMARY)."""
-    if not trace_file.is_file():
+def extract_canonical_events(trace_file: Optional[pathlib.Path]) -> List[str]:
+    """Extract all per-cycle architectural & issue event lines plus SUMMARY."""
+    if trace_file is None or not trace_file.is_file():
         return []
-    keep_tags = (" OUT ", " MEM_WR ", " WB ", " FSM_PUSH ", " RESTORE_RTI ", " REDIRECT ", " HALTED ", "SUMMARY ")
     events: List[str] = []
     for line in trace_file.read_text(encoding="utf-8", errors="replace").splitlines():
-        if any(tag in line for tag in keep_tags) or line.startswith("SUMMARY "):
+        if any(tag in line for tag in CANONICAL_EVENT_TAGS) or line.startswith("SUMMARY "):
             events.append(line)
     return events
+
+
+def _extract_cycle_label(line: str) -> str:
+    m = re.match(r"^CYC\s+(\d+)\b", line)
+    if m:
+        return f"cycle {m.group(1)}"
+    m2 = re.search(r"\bcycles=(\d+)\b", line)
+    if m2:
+        return f"SUMMARY cycles={m2.group(1)}"
+    return "unknown cycle"
+
+
+def check_alu_equivalence(
+    ref_tag: str,
+    cmp_tag: str,
+    case_ids: List[str],
+    passed_by_alu: Dict[str, Dict[str, bool]],
+    events_by_alu: Dict[str, Dict[str, List[str]]],
+    summaries_by_alu: Dict[str, Dict[str, Dict[str, str]]],
+) -> Tuple[bool, List[str]]:
+    """Compare two ALU variants strictly across completed, passed cases with nonempty traces and summaries.
+
+    Never declares two missing/empty traces or failed runs equal.
+    Reports the exact first divergent event and cycle on mismatch.
+    """
+    errors: List[str] = []
+    if not case_ids:
+        return False, ["no cases selected for cross-ALU equivalence comparison"]
+
+    for cid in case_ids:
+        ref_ok = passed_by_alu.get(ref_tag, {}).get(cid, False)
+        cmp_ok = passed_by_alu.get(cmp_tag, {}).get(cid, False)
+        if not ref_ok or not cmp_ok:
+            errors.append(
+                f"{cmp_tag} vs {ref_tag} on {cid}: INCOMPLETE (passed: {ref_tag}={ref_ok}, {cmp_tag}={cmp_ok})"
+            )
+            continue
+
+        ref_ev = events_by_alu.get(ref_tag, {}).get(cid, [])
+        cmp_ev = events_by_alu.get(cmp_tag, {}).get(cid, [])
+        if not ref_ev or not cmp_ev:
+            errors.append(
+                f"{cmp_tag} vs {ref_tag} on {cid}: MISSING/EMPTY TRACE "
+                f"(len {ref_tag}={len(ref_ev)}, {cmp_tag}={len(cmp_ev)})"
+            )
+            continue
+
+        ref_sum = summaries_by_alu.get(ref_tag, {}).get(cid, {})
+        cmp_sum = summaries_by_alu.get(cmp_tag, {}).get(cid, {})
+        ref_has_summary = any(ln.startswith("SUMMARY ") and "halted=true" in ln for ln in ref_ev)
+        cmp_has_summary = any(ln.startswith("SUMMARY ") and "halted=true" in ln for ln in cmp_ev)
+        if not ref_has_summary or not cmp_has_summary or ref_sum.get("halted") != "true" or cmp_sum.get("halted") != "true":
+            errors.append(
+                f"{cmp_tag} vs {ref_tag} on {cid}: MISSING HALTED SUMMARY "
+                f"({ref_tag} summary={ref_has_summary}/{ref_sum.get('halted')}, "
+                f"{cmp_tag} summary={cmp_has_summary}/{cmp_sum.get('halted')})"
+            )
+            continue
+
+        if ref_ev != cmp_ev:
+            first_idx = 0
+            limit = min(len(ref_ev), len(cmp_ev))
+            while first_idx < limit and ref_ev[first_idx] == cmp_ev[first_idx]:
+                first_idx += 1
+            ref_line = ref_ev[first_idx] if first_idx < len(ref_ev) else "<EOF>"
+            cmp_line = cmp_ev[first_idx] if first_idx < len(cmp_ev) else "<EOF>"
+            cyc_lbl = _extract_cycle_label(cmp_line if cmp_line != "<EOF>" else ref_line)
+            errors.append(
+                f"{cmp_tag} vs {ref_tag} on {cid}: DIVERGED at event #{first_idx} ({cyc_lbl})\n"
+                f"      {ref_tag}: {ref_line}\n"
+                f"      {cmp_tag}: {cmp_line}"
+            )
+
+    return len(errors) == 0, errors
 
 
 def run_negative_tests(
@@ -177,18 +298,20 @@ def run_negative_tests(
     vsim_exe: str,
     work_root: pathlib.Path,
 ) -> Tuple[bool, List[Tuple[str, bool, str]]]:
-    """P8 negative tests: every bad input / expectation / timeout / extra write must exit nonzero."""
-    neg_root = work_root / "negative"
-    if neg_root.exists():
-        shutil.rmtree(neg_root)
-    neg_root.mkdir(parents=True, exist_ok=True)
-
+    """P8 + PR8 review negative & regression tests: every bad input / checker gap must fail."""
+    neg_root = run_program.allocate_fresh_run_dir(work_root, "negative")
     results: List[Tuple[str, bool, str]] = []
 
-    def record(name: str, passed_neg: bool, detail: str) -> None:
+    def record(name: str, passed_neg: bool, detail: str, kind: str = "NEG") -> None:
         results.append((name, passed_neg, detail))
-        tag = "PASS (rejected as expected)" if passed_neg else "FAIL (unexpected pass!)"
-        print(f"  NEG {name:<26} {tag} | {detail}")
+        if kind == "NEG":
+            tag = "PASS (rejected as expected)" if passed_neg else "FAIL (unexpected pass!)"
+        else:
+            tag = "PASS" if passed_neg else "FAIL"
+        print(f"  {kind} {name:<30} {tag} | {detail}")
+
+    j1_asm = REPO_ROOT / "verification" / "programs" / "phase2c" / "j1.asm"
+    j2_asm = REPO_ROOT / "verification" / "programs" / "phase2c" / "j2.asm"
 
     # 1. Malformed .mem image (truncated + lowercase hex)
     bad_mem = neg_root / "malformed.mem"
@@ -208,57 +331,53 @@ def run_negative_tests(
     )
     record("P8_invalid_asm", rc != 0 and "Assembler failed" in log, f"exit={rc}")
 
-    # 3. Wrong expected output on J1 (expects 0x00000099 instead of 0x00000000)
+    # 3. Wrong expected output on J1
     bad_exp_out = neg_root / "j1_wrong_out.expect"
     bad_exp_out.write_text("CHECK_OUTS\nOUT 00000099\n", encoding="ascii")
     rc, _, log = run_program.run_single_program(
-        REPO_ROOT / "verification" / "programs" / "phase2c" / "j1.asm",
-        run_name="neg_wrong_out", run_dir=neg_root / "run_wrong_out",
+        j1_asm, run_name="neg_wrong_out", run_dir=neg_root / "run_wrong_out",
         alu_source=alu_path, top_source=top_path, expect_file=bad_exp_out, vsim_exe=vsim_exe,
     )
     record("P8_wrong_expected_out", rc != 0 and "CHECK FAILED" in log, f"exit={rc}")
 
-    # 4. Missing expected RAM write on J2 (expects a write that J2 never performs)
+    # 4. Missing expected RAM write on J2
     bad_exp_miss = neg_root / "j2_missing_wr.expect"
     bad_exp_miss.write_text("CHECK_MEM_WRS\nMEM_WR 104 0000002A\n", encoding="ascii")
     rc, _, log = run_program.run_single_program(
-        REPO_ROOT / "verification" / "programs" / "phase2c" / "j2.asm",
-        run_name="neg_miss_wr", run_dir=neg_root / "run_miss_wr",
+        j2_asm, run_name="neg_miss_wr", run_dir=neg_root / "run_miss_wr",
         alu_source=alu_path, top_source=top_path, expect_file=bad_exp_miss, vsim_exe=vsim_exe,
     )
     record("P8_missing_write", rc != 0 and "total MEM_WR count mismatch" in log, f"exit={rc}")
 
-    # 5. Hidden extra RAM write on J1 (expect 0 writes when J1 writes M[0x104]=42)
+    # 5. Hidden extra RAM write on J1
     bad_exp_extra = neg_root / "j1_extra_wr.expect"
     bad_exp_extra.write_text("CHECK_MEM_WRS\n", encoding="ascii")
     rc, _, log = run_program.run_single_program(
-        REPO_ROOT / "verification" / "programs" / "phase2c" / "j1.asm",
-        run_name="neg_extra_wr", run_dir=neg_root / "run_extra_wr",
+        j1_asm, run_name="neg_extra_wr", run_dir=neg_root / "run_extra_wr",
         alu_source=alu_path, top_source=top_path, expect_file=bad_exp_extra, vsim_exe=vsim_exe,
     )
     record("P8_hidden_extra_write", rc != 0 and "unexpected extra MEM_WR" in log, f"exit={rc}")
 
-    # 6. Bounded infinite loop (must exit TIMEOUT = 3, never pass!)
-    rc, summary, log = run_program.run_single_program(
+    # 6. Bounded infinite loop (must exit TIMEOUT = 3)
+    rc, summary, _ = run_program.run_single_program(
         REPO_ROOT / "verification" / "programs" / "phase2c" / "p8_inf_loop.asm",
         run_name="neg_inf_loop", run_dir=neg_root / "run_inf_loop",
         alu_source=alu_path, top_source=top_path, max_cycles=80, require_halt=True, vsim_exe=vsim_exe,
     )
     record("P8_infinite_loop_timeout", rc == 3 and summary.get("status") == "TIMEOUT", f"exit={rc} status={summary.get('status')}")
 
-    # 7. Path containing spaces (positive CLI path-handling proof under build/)
+    # 7. Path containing spaces (positive)
     space_dir = neg_root / "dir with spaces"
     space_dir.mkdir(parents=True, exist_ok=True)
     space_asm = space_dir / "j2 space copy.asm"
-    shutil.copy2(REPO_ROOT / "verification" / "programs" / "phase2c" / "j2.asm", space_asm)
+    shutil.copy2(j2_asm, space_asm)
     space_exp = space_dir / "j2 space.expect"
     space_exp.write_text("CHECK_OUTS\nOUT 00000003\nOUT 0000000C\nOUT 0000000F\nCHECK_MEM_WRS\n", encoding="ascii")
     rc, summary, _ = run_program.run_single_program(
         space_asm, run_name="path_spaces_j2", run_dir=neg_root / "run_spaces",
         alu_source=alu_path, top_source=top_path, expect_file=space_exp, vsim_exe=vsim_exe,
     )
-    results.append(("P8_path_with_spaces", rc == 0, f"exit={rc} status={summary.get('status')}"))
-    print(f"  POS {'P8_path_with_spaces':<26} {'PASS' if rc == 0 else 'FAIL'} | exit={rc} status={summary.get('status')}")
+    record("P8_path_with_spaces", rc == 0, f"exit={rc} status={summary.get('status')}", kind="POS")
 
     # 8. Missing default rtl/top/processor.vhd fails cleanly with exit code 2 when absent
     if not run_program.DEFAULT_TOP.is_file():
@@ -266,7 +385,178 @@ def run_negative_tests(
             run_program.resolve_top_source(None)
             record("P8_missing_prod_top", False, "unexpectedly succeeded without rtl/top/processor.vhd")
         except FileNotFoundError as exc:
-            record("P8_missing_prod_top", True, str(exc)[:72] + "...")
+            record("P8_missing_prod_top", True, str(exc)[:68] + "...")
+
+    # 9. Finding 1: --run-dir outside dedicated output root rejected AND existing marker survives!
+    ext_tmp = pathlib.Path(tempfile.mkdtemp(prefix="p2c_guard_"))
+    try:
+        ext_marker = ext_tmp / "keep_me.txt"
+        ext_marker.write_text("DO_NOT_DELETE\n", encoding="ascii")
+        rc_out = run_program.main([
+            str(j2_asm), "--observe", "--top-source", str(top_path),
+            "--run-dir", str(ext_tmp),
+        ])
+        survived = ext_marker.is_file() and ext_marker.read_text(encoding="ascii") == "DO_NOT_DELETE\n"
+        record("F1_rundir_outside_root", rc_out == 2 and survived, f"exit={rc_out} marker_intact={survived}")
+    finally:
+        shutil.rmtree(ext_tmp, ignore_errors=True)
+
+    # 10. Finding 1: --run-dir equal to root itself & traversal rejected
+    rc_root = run_program.main([
+        str(j2_asm), "--observe", "--top-source", str(top_path),
+        "--run-dir", str(run_program.DEDICATED_OUTPUT_ROOT),
+    ])
+    rc_trav = run_program.main([
+        str(j2_asm), "--observe", "--top-source", str(top_path),
+        "--run-dir", str(run_program.DEDICATED_OUTPUT_ROOT / ".." / "escape_dir"),
+    ])
+    record("F1_rundir_root_and_traversal", rc_root == 2 and rc_trav == 2, f"root_exit={rc_root} trav_exit={rc_trav}")
+
+    # 11. Finding 1: existing directory inside output root with marker survives BOTH invalid and valid runs!
+    keep_dir = neg_root / "existing_caller_dir"
+    keep_dir.mkdir(parents=True, exist_ok=True)
+    keep_marker = keep_dir / "caller_marker.txt"
+    keep_marker.write_text("CALLER_FILE\n", encoding="ascii")
+    rc_inv = run_program.main([
+        str(neg_root / "does_not_exist.asm"), "--observe", "--top-source", str(top_path),
+        "--run-dir", str(keep_dir),
+    ])
+    intact_after_inv = keep_marker.is_file() and keep_marker.read_text(encoding="ascii") == "CALLER_FILE\n"
+    rc_val = run_program.main([
+        str(j2_asm), "--observe", "--top-source", str(top_path),
+        "--run-dir", str(keep_dir),
+    ])
+    intact_after_val = keep_marker.is_file() and keep_marker.read_text(encoding="ascii") == "CALLER_FILE\n"
+    record(
+        "F1_caller_dir_marker_preserved",
+        rc_inv == 2 and intact_after_inv and rc_val == 0 and intact_after_val,
+        f"inv_exit={rc_inv} val_exit={rc_val} intact={intact_after_inv and intact_after_val}",
+    )
+
+    # 12. Finding 3: WB sequence negative tests (extra, missing, reordered, overwritten intermediate) + 0-WB positive
+    wb_extra = neg_root / "j2_wb_extra.expect"
+    wb_extra.write_text(
+        "CHECK_WBS\nWB 1 00000007\nWB 2 00000003\nWB 3 00000005\nWB 1 0000000C\nWB 1 00000003\nWB 2 0000000C\n",
+        encoding="ascii",
+    )
+    rc, _, log = run_program.run_single_program(
+        j2_asm, run_name="neg_wb_extra", run_dir=neg_root / "run_wb_extra",
+        alu_source=alu_path, top_source=top_path, expect_file=wb_extra, vsim_exe=vsim_exe,
+    )
+    record("F3_wb_extra_rejected", rc != 0 and "unexpected extra WB #6" in log, f"exit={rc}")
+
+    wb_miss = neg_root / "j2_wb_miss.expect"
+    wb_miss.write_text(
+        "CHECK_WBS\nWB 1 00000007\nWB 2 00000003\nWB 3 00000005\nWB 1 0000000C\n"
+        "WB 1 00000003\nWB 2 0000000C\nWB 5 0000000F\nWB 6 00000001\n",
+        encoding="ascii",
+    )
+    rc, _, log = run_program.run_single_program(
+        j2_asm, run_name="neg_wb_miss", run_dir=neg_root / "run_wb_miss",
+        alu_source=alu_path, top_source=top_path, expect_file=wb_miss, vsim_exe=vsim_exe,
+    )
+    record("F3_wb_missing_rejected", rc != 0 and "total WB count mismatch" in log, f"exit={rc}")
+
+    wb_reord = neg_root / "j2_wb_reord.expect"
+    wb_reord.write_text(
+        "CHECK_WBS\nWB 2 00000003\nWB 1 00000007\nWB 3 00000005\nWB 1 0000000C\n"
+        "WB 1 00000003\nWB 2 0000000C\nWB 5 0000000F\n",
+        encoding="ascii",
+    )
+    rc, _, log = run_program.run_single_program(
+        j2_asm, run_name="neg_wb_reord", run_dir=neg_root / "run_wb_reord",
+        alu_source=alu_path, top_source=top_path, expect_file=wb_reord, vsim_exe=vsim_exe,
+    )
+    record("F3_wb_reordered_rejected", rc != 0 and "WB #0 mismatch" in log, f"exit={rc}")
+
+    wb_overwr = neg_root / "j2_wb_overwr.expect"
+    wb_overwr.write_text(
+        "CHECK_WBS\nWB 1 00000099\nWB 2 00000003\nWB 3 00000005\nWB 1 0000000C\n"
+        "WB 1 00000003\nWB 2 0000000C\nWB 5 0000000F\nREG 1 00000003\n",
+        encoding="ascii",
+    )
+    rc, _, log = run_program.run_single_program(
+        j2_asm, run_name="neg_wb_overwr", run_dir=neg_root / "run_wb_overwr",
+        alu_source=alu_path, top_source=top_path, expect_file=wb_overwr, vsim_exe=vsim_exe,
+    )
+    record("F3_wb_overwritten_rejected", rc != 0 and "WB #0 mismatch" in log, f"exit={rc}")
+
+    # Positive 0-WB program test (exact length 0)
+    zero_wb_asm = neg_root / "zero_wb.asm"
+    zero_wb_asm.write_text(".word 16\n.org 16\nNOP\nSETC\nHLT\n", encoding="ascii")
+    zero_wb_exp = neg_root / "zero_wb.expect"
+    zero_wb_exp.write_text("CHECK_WBS\nCHECK_OUTS\nCHECK_MEM_WRS\nCCR 100\n", encoding="ascii")
+    rc, summary, _ = run_program.run_single_program(
+        zero_wb_asm, run_name="pos_zero_wb", run_dir=neg_root / "run_zero_wb",
+        alu_source=alu_path, top_source=top_path, expect_file=zero_wb_exp, vsim_exe=vsim_exe,
+    )
+    record("F3_zero_wb_exact_pass", rc == 0 and summary.get("wb_wr") == "0", f"exit={rc} wb_wr={summary.get('wb_wr')}", kind="POS")
+
+    # 13. Finding 4: Incomplete halt quiet window (J2 MAX_CYCLES=22, QUIET_AFTER_HALT=12) MUST FAIL!
+    j2_min_exp = neg_root / "j2_min.expect"
+    j2_min_exp.write_text("CHECK_OUTS\nOUT 00000003\nOUT 0000000C\nOUT 0000000F\n", encoding="ascii")
+    rc, _, log = run_program.run_single_program(
+        j2_asm, run_name="neg_short_quiet", run_dir=neg_root / "run_short_quiet",
+        alu_source=alu_path, top_source=top_path, expect_file=j2_min_exp,
+        max_cycles=22, quiet_after_halt=12, require_halt=True, vsim_exe=vsim_exe,
+    )
+    record("F4_short_halt_quiet_rejected", rc != 0 and "INCOMPLETE HALT QUIET WINDOW" in log, f"exit={rc}")
+
+    # 14. Finding 4: Required stimulus never fires (J2 + HW_ON_REDIRECT 555) MUST FAIL!
+    missing_stim = neg_root / "missing.stim"
+    missing_stim.write_text("HW_ON_REDIRECT 555\n", encoding="ascii")
+    rc, _, log = run_program.run_single_program(
+        j2_asm, run_name="neg_unfired_stim", run_dir=neg_root / "run_unfired_stim",
+        alu_source=alu_path, top_source=top_path, expect_file=j2_min_exp,
+        stim_file=missing_stim, require_stim_fired=True, vsim_exe=vsim_exe,
+    )
+    record("F4_unfired_stim_rejected", rc != 0 and "required stimulus never fired" in log and "HW_ON_REDIRECT 555" in log, f"exit={rc}")
+
+    # 15. Finding 4: Empty expectation file MUST FAIL in checked mode!
+    empty_exp = neg_root / "empty.expect"
+    empty_exp.write_text("# comment only\n\n", encoding="ascii")
+    rc, _, log = run_program.run_single_program(
+        j2_asm, run_name="neg_empty_expect", run_dir=neg_root / "run_empty_expect",
+        alu_source=alu_path, top_source=top_path, expect_file=empty_exp, vsim_exe=vsim_exe,
+    )
+    record("F4_empty_expect_rejected", rc != 0 and "zero directives" in log, f"exit={rc}")
+
+    # 16. Finding 5: idle.asm + idle.expect MUST FAIL REQ_STOLEN_PORT (fetch_want_s='0' when HLT in ID)!
+    idle_asm = neg_root / "idle.asm"
+    idle_asm.write_text(".word 16\n.org 16\nLDM R1,256\nLDD R2,0(R1)\nHLT\n.org 256\n.word 42\n", encoding="ascii")
+    idle_exp = neg_root / "idle.expect"
+    idle_exp.write_text("REG 2 0000002A\nREQ_STOLEN_PORT\n", encoding="ascii")
+    rc, summary, log = run_program.run_single_program(
+        idle_asm, run_name="neg_idle_stolen_port", run_dir=neg_root / "run_idle_stolen",
+        alu_source=alu_path, top_source=top_path, expect_file=idle_exp, vsim_exe=vsim_exe,
+    )
+    record(
+        "F5_idle_stolen_port_rejected",
+        rc != 0 and "expected stolen fetch port > 0" in log and summary.get("stolen_port") == "0",
+        f"exit={rc} stolen_port={summary.get('stolen_port')}",
+    )
+
+    # 17. Finding 5: Equivalence checker MUST reject missing/empty traces AND report divergent ISSUE cycle!
+    eq_empty_ok, eq_empty_errs = check_alu_equivalence(
+        "logic", "dsp_mult", ["J1"],
+        {"logic": {"J1": True}, "dsp_mult": {"J1": True}},
+        {"logic": {"J1": []}, "dsp_mult": {"J1": []}},
+        {"logic": {"J1": {}}, "dsp_mult": {"J1": {}}},
+    )
+    eq_div_ok, eq_div_errs = check_alu_equivalence(
+        "logic", "dsp_mult", ["J1"],
+        {"logic": {"J1": True}, "dsp_mult": {"J1": True}},
+        {
+            "logic": {"J1": ["CYC 4 ISSUE next_pc=012", "SUMMARY cycles=10 halted=true"]},
+            "dsp_mult": {"J1": ["CYC 5 ISSUE next_pc=012", "SUMMARY cycles=10 halted=true"]},
+        },
+        {
+            "logic": {"J1": {"halted": "true"}},
+            "dsp_mult": {"J1": {"halted": "true"}},
+        },
+    )
+    eq_ok = (not eq_empty_ok) and (not eq_div_ok) and any("cycle 5" in e for e in eq_div_errs)
+    record("F5_equiv_guard_missing_div", eq_ok, f"empty_rejected={not eq_empty_ok} div_rejected={not eq_div_ok}")
 
     all_ok = all(ok for _, ok, _ in results)
     return all_ok, results
@@ -277,8 +567,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--suite", choices=["all", "shared", "extended", "p9", "negative"], default="all")
     parser.add_argument("--case", action="append", default=[], help="Specific case ID(s) to run (repeatable)")
     parser.add_argument("--alu", default="logic", help="ALU source: logic | dsp_mult | dsp_rotate | <path>")
-    parser.add_argument("--compare-alus", action="store_true",
-                        help="Run identical selected suite on logic, dsp_mult, and dsp_rotate and diff all events")
+    parser.add_argument(
+        "--compare-alus",
+        action="store_true",
+        help="Run identical selected suite on logic, dsp_mult, and dsp_rotate and diff all per-cycle events",
+    )
     parser.add_argument("--top-source", default=None, help="Override top VHDL file (default: rtl/top/processor.vhd)")
     parser.add_argument("--vsim", default=None, help="Path to ModelSim vsim executable")
     parser.add_argument("--verbose", action="store_true")
@@ -293,6 +586,14 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
     all_cases: List[Dict[str, Any]] = manifest["cases"]
+
+    # Validate every manifest case identifier & source path upfront before creating directories
+    try:
+        for c in all_cases:
+            validate_manifest_case(c)
+    except (ValueError, FileNotFoundError) as exc:
+        print(f"ERROR: invalid manifest entry: {exc}", file=sys.stderr)
+        return 2
 
     if args.case:
         wanted = set(args.case)
@@ -312,28 +613,36 @@ def main(argv: Optional[List[str]] = None) -> int:
         selected = [c for c in all_cases if c["suite"] == args.suite]
         run_neg = False
 
-    work_root = REPO_ROOT / "build" / "phase2c" / "suite"
-    print(f"TOP SOURCE: {top_path} ({'TEMPORARY OVERRIDE' if is_override else 'PRODUCTION'}) sha256={run_program.sha256_of(top_path)[:12]}")
-
     if args.compare_alus:
-        alu_list = [("logic", run_program.resolve_alu_source("logic")),
-                    ("dsp_mult", run_program.resolve_alu_source("dsp_mult")),
-                    ("dsp_rotate", run_program.resolve_alu_source("dsp_rotate"))]
+        alu_list = [
+            ("logic", run_program.resolve_alu_source("logic")),
+            ("dsp_mult", run_program.resolve_alu_source("dsp_mult")),
+            ("dsp_rotate", run_program.resolve_alu_source("dsp_rotate")),
+        ]
     else:
         alu_p = run_program.resolve_alu_source(args.alu)
-        alu_tag = args.alu if args.alu in run_program.ALU_PRESETS else alu_p.stem
+        raw_tag = args.alu if args.alu in run_program.ALU_PRESETS else alu_p.stem
+        alu_tag = run_program.validate_safe_id(raw_tag, "alu_tag")
         alu_list = [(alu_tag, alu_p)]
 
+    work_root = run_program.allocate_fresh_run_dir(
+        run_program.DEDICATED_OUTPUT_ROOT / "suite", "session"
+    )
+    print(f"TOP SOURCE: {top_path} ({'TEMPORARY OVERRIDE' if is_override else 'PRODUCTION'}) sha256={run_program.sha256_of(top_path)[:12]}")
+    print(f"WORK ROOT : {work_root}")
+
     overall_ok = True
+    passed_by_alu: Dict[str, Dict[str, bool]] = {}
     events_by_alu: Dict[str, Dict[str, List[str]]] = {}
-    cycles_by_alu: Dict[str, Dict[str, str]] = {}
+    summaries_by_alu: Dict[str, Dict[str, Dict[str, str]]] = {}
 
     for alu_tag, alu_path in alu_list:
-        print("=" * 72)
+        print("=" * 76)
         print(f"ALU VARIANT: {alu_tag} -> {alu_path} (sha256={run_program.sha256_of(alu_path)[:12]})")
-        print("=" * 72)
+        print("=" * 76)
+        passed_by_alu[alu_tag] = {}
         events_by_alu[alu_tag] = {}
-        cycles_by_alu[alu_tag] = {}
+        summaries_by_alu[alu_tag] = {}
 
         passed_cnt = 0
         failed_ids: List[str] = []
@@ -348,15 +657,18 @@ def main(argv: Optional[List[str]] = None) -> int:
                 work_root=work_root,
                 verbose=args.verbose,
             )
-            trace_file = work_root / alu_tag / cid / "cpu_events.log"
+            run_dir_str = summary.get("run_dir", "")
+            trace_file = (pathlib.Path(run_dir_str) / "cpu_events.log") if run_dir_str else None
+            passed_by_alu[alu_tag][cid] = ok
             events_by_alu[alu_tag][cid] = extract_canonical_events(trace_file)
-            cycles_by_alu[alu_tag][cid] = summary.get("cycles", "?")
+            summaries_by_alu[alu_tag][cid] = summary
             status = "PASS" if ok else "FAIL"
             print(
                 f"  {cid:<20} {status:<4} | cyc={summary.get('cycles','?'):<4} "
-                f"iss={summary.get('issues','?'):<4} out={summary.get('outs','?'):<3} "
-                f"wr={summary.get('mem_wrs','?'):<3} stl={summary.get('load_stalls','?'):<3} "
-                f"gap={summary.get('fetch_gaps','?'):<4} sp={summary.get('sp','???')} ccr={summary.get('ccr','???')}"
+                f"iss={summary.get('issues','?'):<4} wb={summary.get('wb_wr','?'):<4} "
+                f"out={summary.get('outs','?'):<3} wr={summary.get('mem_wrs','?'):<3} "
+                f"stl={summary.get('load_stalls','?'):<3} gap={summary.get('fetch_gaps','?'):<4} "
+                f"sp={summary.get('sp','???')} ccr={summary.get('ccr','???')}"
             )
             if ok:
                 passed_cnt += 1
@@ -367,34 +679,40 @@ def main(argv: Optional[List[str]] = None) -> int:
                     if "CHECK FAILED" in line or "IMAGE ERROR" in line or "CPU_RUN_ERR" in line:
                         print(f"    DIAG: {line}", file=sys.stderr)
 
-        print(f"SUITE SUMMARY [{alu_tag}]: {passed_cnt}/{len(selected)} passed" +
-              (f" (FAILED: {', '.join(failed_ids)})" if failed_ids else ""))
+        print(
+            f"SUITE SUMMARY [{alu_tag}]: {passed_cnt}/{len(selected)} passed"
+            + (f" (FAILED: {', '.join(failed_ids)})" if failed_ids else "")
+        )
 
     if args.compare_alus and len(selected) > 0:
-        print("=" * 72)
+        print("=" * 76)
         print("CROSS-ALU EQUIVALENCE CHECK (dsp_mult & dsp_rotate vs logic)")
-        print("=" * 72)
+        print("=" * 76)
         ref_tag = "logic"
+        selected_ids = [c["id"] for c in selected]
         for cmp_tag in ("dsp_mult", "dsp_rotate"):
-            diffs = 0
-            for case in selected:
-                cid = case["id"]
-                if events_by_alu[cmp_tag][cid] != events_by_alu[ref_tag][cid]:
-                    diffs += 1
-                    overall_ok = False
-                    print(f"  MISMATCH {cmp_tag} vs {ref_tag} on {cid}!", file=sys.stderr)
-            if diffs == 0:
-                print(f"  {cmp_tag:<12} == {ref_tag}: 100% identical checked event sequences and cycle counts across all {len(selected)} programs!")
+            eq_ok, eq_errors = check_alu_equivalence(
+                ref_tag, cmp_tag, selected_ids, passed_by_alu, events_by_alu, summaries_by_alu
+            )
+            if eq_ok:
+                print(
+                    f"  {cmp_tag:<12} == {ref_tag}: 100% identical per-cycle ISSUE, WB, OUT, MEM_WR, "
+                    f"control/interrupt events and SUMMARY across all {len(selected_ids)} completed passed programs!"
+                )
+            else:
+                overall_ok = False
+                for err in eq_errors:
+                    print(f"  MISMATCH: {err}", file=sys.stderr)
 
     if run_neg:
-        print("=" * 72)
-        print("P8 NEGATIVE & PATH-HANDLING CHECKS (logic ALU)")
-        print("=" * 72)
+        print("=" * 76)
+        print("P8 + PR8 REVIEW NEGATIVE & REGRESSION CHECKS (logic ALU)")
+        print("=" * 76)
         neg_ok, _ = run_negative_tests(alu_list[0][1], top_path, vsim_exe, work_root)
         if not neg_ok:
             overall_ok = False
 
-    print("=" * 72)
+    print("=" * 76)
     print(f"OVERALL RESULT: {'PASS' if overall_ok else 'FAIL'}")
     return 0 if overall_ok else 1
 

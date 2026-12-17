@@ -1,6 +1,6 @@
-; P7b: Warm reset during a live MEM store (store #3) and pending read, rebooting
-; through M[0] without reloading RAM. Prior committed stores (#1, #2) survive;
-; reset-edge store (#3 to M[0x308]) is cancelled, leaving sentinel 0x55AA55AA.
+; P7b: Warm reset during a live MEM store (store #3), rebooting through M[0]
+; without reloading RAM. Prior committed stores (#1, #2) survive; reset-edge
+; store (#3 to M[0x302]) is cancelled, leaving sentinel 0x55AA55AA.
 ; Stimulus: RST_ON_MEM_WR 3 2
 .word 16
 .word 256

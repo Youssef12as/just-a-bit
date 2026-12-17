@@ -35,11 +35,9 @@ def run_direct(
     vsim_exe: str,
     work_dir: pathlib.Path,
 ) -> tuple[int, list[str], list[str], str]:
-    if work_dir.exists():
-        shutil.rmtree(work_dir)
-    work_dir.mkdir(parents=True, exist_ok=True)
+    actual_dir = rp.allocate_fresh_run_dir(work_dir, "direct")
 
-    mem_path = work_dir / "program.mem"
+    mem_path = actual_dir / "program.mem"
     if program.suffix.lower() == ".asm":
         ok, msg = rp.assemble_to_mem(program, mem_path)
         if not ok:
@@ -100,21 +98,21 @@ def run_direct(
         "    quit -force -code 1",
         "}",
     ]
-    do_path = work_dir / "run_direct.do"
+    do_path = actual_dir / "run_direct.do"
     do_path.write_text("\n".join(tcl_lines) + "\n", encoding="ascii")
 
     cp = subprocess.run(
         [vsim_exe, "-c", "-do", "do run_direct.do"],
-        cwd=str(work_dir),
+        cwd=str(actual_dir),
         capture_output=True,
         text=True,
         timeout=90,
     )
     out_text = cp.stdout + "\n" + cp.stderr
-    marker = work_dir / "tb_result.txt"
+    marker = actual_dir / "tb_result.txt"
     passed = cp.returncode == 0 and marker.is_file() and marker.read_text(encoding="ascii").strip().startswith("PASS")
 
-    trace_path = work_dir / "direct_trace.log"
+    trace_path = actual_dir / "direct_trace.log"
     out_strobes: list[str] = []
     out_pins: list[str] = []
     if trace_path.is_file():
@@ -179,7 +177,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     loader_outs: list[str] = []
-    loader_trace = work_root / "loader" / "cpu_events.log"
+    loader_trace = pathlib.Path(loader_summary["run_dir"]) / "cpu_events.log"
     for ln in loader_trace.read_text(encoding="ascii").splitlines():
         m = re.search(r"\bOUT val=([0-9A-Fa-f]+)", ln)
         if m:

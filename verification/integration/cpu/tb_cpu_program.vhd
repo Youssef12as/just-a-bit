@@ -23,15 +23,16 @@ use work.tb_util_pkg.all;
 
 entity tb_cpu_program is
   generic (
-    TEST_NAME        : string   := "tb_cpu_program";
-    IMAGE_FILE       : string   := "program.mem";
-    STIM_FILE        : string   := "";
-    EXPECT_FILE      : string   := "";
-    TRACE_FILE       : string   := "cpu_events.log";
-    MAX_CYCLES       : positive := 600;
-    QUIET_AFTER_HALT : natural  := 12;
-    REQUIRE_HALT     : boolean  := true;
-    STOP_ON_HALT     : boolean  := true
+    TEST_NAME          : string   := "tb_cpu_program";
+    IMAGE_FILE         : string   := "program.mem";
+    STIM_FILE          : string   := "";
+    EXPECT_FILE        : string   := "";
+    TRACE_FILE         : string   := "cpu_events.log";
+    MAX_CYCLES         : positive := 600;
+    QUIET_AFTER_HALT   : natural  := 12;
+    REQUIRE_HALT       : boolean  := true;
+    STOP_ON_HALT       : boolean  := true;
+    REQUIRE_STIM_FIRED : boolean  := true
   );
 end entity tb_cpu_program;
 
@@ -60,23 +61,34 @@ architecture sim of tb_cpu_program is
     STIM_HW_ON_REDIRECT,
     STIM_HW_IN_ISR_DELAY,
     STIM_RST_CYC,
-    STIM_RST_ON_MEM_WR
+    STIM_RST_ON_MEM_WR,
+    STIM_RST_ON_WB_LOAD
   );
   type stim_rec_t is record
-    kind  : stim_kind_t;
-    arg1  : natural;
-    arg2  : word_t;
-    fired : boolean;
+    kind     : stim_kind_t;
+    arg1     : natural;
+    arg2     : word_t;
+    fired    : boolean;
+    desc     : string(1 to 80);
+    desc_len : natural;
   end record;
-  type stim_arr_t is array (0 to 63) of stim_rec_t;
+  constant EMPTY_STIM : stim_rec_t := (
+    STIM_NONE, 0, (others => '0'), false, (others => ' '), 0
+  );
+  type stim_arr_t is array (0 to 127) of stim_rec_t;
 
   -- Expected event types
-  type out_exp_arr_t is array (0 to 255) of word_t;
+  type out_exp_arr_t is array (0 to 511) of word_t;
   type mem_wr_rec_t is record
     addr : addr_t;
     data : word_t;
   end record;
-  type mem_wr_arr_t is array (0 to 255) of mem_wr_rec_t;
+  type mem_wr_arr_t is array (0 to 511) of mem_wr_rec_t;
+  type wb_rec_t is record
+    rd   : natural;
+    data : word_t;
+  end record;
+  type wb_exp_arr_t is array (0 to 2047) of wb_rec_t;
   type reg_exp_arr_t is array (0 to 7) of word_t;
   type reg_chk_arr_t is array (0 to 7) of boolean;
 
@@ -144,6 +156,9 @@ architecture sim of tb_cpu_program is
     variable res : natural := 0;
     variable d   : integer;
   begin
+    assert s'length > 0
+      report "tb_cpu_program: empty decimal token"
+      severity error;
     for i in s'range loop
       d := character'pos(s(i)) - character'pos('0');
       assert d >= 0 and d <= 9
@@ -178,6 +193,23 @@ architecture sim of tb_cpu_program is
     toklen := n;
   end procedure;
 
+  procedure copy_desc(
+    src  : in  string;
+    dst  : out string(1 to 80);
+    dlen : out natural
+  ) is
+    variable n : natural := 0;
+  begin
+    dst := (others => ' ');
+    for i in src'range loop
+      if n < 80 then
+        n := n + 1;
+        dst(n) := src(i);
+      end if;
+    end loop;
+    dlen := n;
+  end procedure;
+
 begin
 
   clk <= not clk after CLK_PERIOD / 2 when not sim_done else '0';
@@ -197,38 +229,53 @@ begin
 
   main_proc : process
     -- External names probing actual internal signals (per docs/phases/02C/interface.md)
-    alias p_rf_we        is << signal .tb_cpu_program.dut.cpu_backend_i.rf_we : std_logic >>;
-    alias p_wb_rd        is << signal .tb_cpu_program.dut.cpu_backend_i.wb_rd : reg_idx_t >>;
-    alias p_wb_data      is << signal .tb_cpu_program.dut.cpu_backend_i.wb_data : word_t >>;
-    alias p_ccr          is << signal .tb_cpu_program.dut.cpu_backend_i.ccr : std_logic_vector(2 downto 0) >>;
-    alias p_out_we       is << signal .tb_cpu_program.dut.out_we : std_logic >>;
-    alias p_raw_out      is << signal .tb_cpu_program.dut.raw_out : word_t >>;
-    alias p_fetch_pc     is << signal .tb_cpu_program.dut.cpu_frontend_i.fetch_pc_r : unsigned(ADDR_WIDTH-1 downto 0) >>;
-    alias p_sp_addr      is << signal .tb_cpu_program.dut.sp_addr : addr_t >>;
-    alias p_halted       is << signal .tb_cpu_program.dut.halted : std_logic >>;
-    alias p_issue        is << signal .tb_cpu_program.dut.issue : std_logic >>;
-    alias p_id_valid     is << signal .tb_cpu_program.dut.id_valid : std_logic >>;
-    alias p_id_header    is << signal .tb_cpu_program.dut.id_header : header_t >>;
-    alias p_id_imm       is << signal .tb_cpu_program.dut.id_imm : imm_t >>;
-    alias p_id_next_pc   is << signal .tb_cpu_program.dut.id_next_pc : addr_t >>;
-    alias p_two_word     is << signal .tb_cpu_program.dut.two_word : std_logic >>;
-    alias p_is_swap      is << signal .tb_cpu_program.dut.is_swap : std_logic >>;
-    alias p_swap_step    is << signal .tb_cpu_program.dut.swap_step : std_logic >>;
-    alias p_load_stall   is << signal .tb_cpu_program.dut.load_stall : std_logic >>;
-    alias p_branch_redir is << signal .tb_cpu_program.dut.branch_redirect : std_logic >>;
-    alias p_branch_pc    is << signal .tb_cpu_program.dut.branch_pc : addr_t >>;
-    alias p_mem_read     is << signal .tb_cpu_program.dut.mem_read : std_logic >>;
-    alias p_mem_write    is << signal .tb_cpu_program.dut.mem_write : std_logic >>;
-    alias p_mem_addr     is << signal .tb_cpu_program.dut.mem_addr : addr_t >>;
-    alias p_mem_ret      is << signal .tb_cpu_program.dut.mem_ret : std_logic >>;
-    alias p_mem_rti      is << signal .tb_cpu_program.dut.mem_rti : std_logic >>;
-    alias p_ram_we       is << signal .tb_cpu_program.dut.ram_we : std_logic >>;
-    alias p_ram_addr     is << signal .tb_cpu_program.dut.ram_addr : addr_t >>;
-    alias p_ram_wdata    is << signal .tb_cpu_program.dut.ram_wdata : word_t >>;
-    alias p_fsm_push     is << signal .tb_cpu_program.dut.fsm_push : std_logic >>;
-    alias p_restore_rti  is << signal .tb_cpu_program.dut.restore_rti : std_logic >>;
-    alias p_wb_rd_val    is << signal .tb_cpu_program.dut.wb_read_valid : std_logic >>;
-    alias p_in_isr       is << signal .tb_cpu_program.dut.cpu_frontend_i.in_isr_r : std_logic >>;
+    alias p_rf_we          is << signal .tb_cpu_program.dut.cpu_backend_i.rf_we : std_logic >>;
+    alias p_wb_rd          is << signal .tb_cpu_program.dut.cpu_backend_i.wb_rd : reg_idx_t >>;
+    alias p_wb_data        is << signal .tb_cpu_program.dut.cpu_backend_i.wb_data : word_t >>;
+    alias p_ccr            is << signal .tb_cpu_program.dut.cpu_backend_i.ccr : std_logic_vector(2 downto 0) >>;
+    alias p_out_we         is << signal .tb_cpu_program.dut.out_we : std_logic >>;
+    alias p_raw_out        is << signal .tb_cpu_program.dut.raw_out : word_t >>;
+    alias p_fetch_pc       is << signal .tb_cpu_program.dut.cpu_frontend_i.fetch_pc_r : unsigned(ADDR_WIDTH-1 downto 0) >>;
+    alias p_sp_addr        is << signal .tb_cpu_program.dut.sp_addr : addr_t >>;
+    alias p_halted         is << signal .tb_cpu_program.dut.halted : std_logic >>;
+    alias p_issue          is << signal .tb_cpu_program.dut.issue : std_logic >>;
+    alias p_id_valid       is << signal .tb_cpu_program.dut.id_valid : std_logic >>;
+    alias p_id_header      is << signal .tb_cpu_program.dut.id_header : header_t >>;
+    alias p_id_imm         is << signal .tb_cpu_program.dut.id_imm : imm_t >>;
+    alias p_id_next_pc     is << signal .tb_cpu_program.dut.id_next_pc : addr_t >>;
+    alias p_two_word       is << signal .tb_cpu_program.dut.two_word : std_logic >>;
+    alias p_is_swap        is << signal .tb_cpu_program.dut.is_swap : std_logic >>;
+    alias p_swap_step      is << signal .tb_cpu_program.dut.swap_step : std_logic >>;
+    alias p_load_stall     is << signal .tb_cpu_program.dut.load_stall : std_logic >>;
+    alias p_branch_redir   is << signal .tb_cpu_program.dut.branch_redirect : std_logic >>;
+    alias p_branch_pc      is << signal .tb_cpu_program.dut.branch_pc : addr_t >>;
+    alias p_mem_read       is << signal .tb_cpu_program.dut.mem_read : std_logic >>;
+    alias p_mem_write      is << signal .tb_cpu_program.dut.mem_write : std_logic >>;
+    alias p_mem_addr       is << signal .tb_cpu_program.dut.mem_addr : addr_t >>;
+    alias p_mem_ret        is << signal .tb_cpu_program.dut.mem_ret : std_logic >>;
+    alias p_mem_rti        is << signal .tb_cpu_program.dut.mem_rti : std_logic >>;
+    alias p_ram_we         is << signal .tb_cpu_program.dut.ram_we : std_logic >>;
+    alias p_ram_addr       is << signal .tb_cpu_program.dut.ram_addr : addr_t >>;
+    alias p_ram_wdata      is << signal .tb_cpu_program.dut.ram_wdata : word_t >>;
+    alias p_ram_q          is << signal .tb_cpu_program.dut.ram_q : word_t >>;
+    alias p_fsm_push       is << signal .tb_cpu_program.dut.fsm_push : std_logic >>;
+    alias p_restore_rti    is << signal .tb_cpu_program.dut.restore_rti : std_logic >>;
+    alias p_wb_rd_val      is << signal .tb_cpu_program.dut.wb_read_valid : std_logic >>;
+    alias p_in_isr         is << signal .tb_cpu_program.dut.cpu_frontend_i.in_isr_r : std_logic >>;
+    -- Additional frontend internals for exact stolen-port, Word-2 replay & non-issue wait accounting
+    alias p_fetch_want     is << signal .tb_cpu_program.dut.cpu_frontend_i.fetch_want_s : std_logic >>;
+    alias p_fetch_grant    is << signal .tb_cpu_program.dut.cpu_frontend_i.fetch_grant_s : std_logic >>;
+    alias p_fetch_need_w2  is << signal .tb_cpu_program.dut.cpu_frontend_i.fetch_need_w2_s : std_logic >>;
+    alias p_fetch_addr     is << signal .tb_cpu_program.dut.cpu_frontend_i.fetch_addr_s : unsigned(ADDR_WIDTH-1 downto 0) >>;
+    alias p_id_pc_p1       is << signal .tb_cpu_program.dut.cpu_frontend_i.id_pc_p1_r : unsigned(ADDR_WIDTH-1 downto 0) >>;
+    alias p_mem_owner      is << signal .tb_cpu_program.dut.cpu_frontend_i.mem_owner_r : std_logic_vector(1 downto 0) >>;
+    alias p_fsm_state      is << signal .tb_cpu_program.dut.cpu_frontend_i.fsm_state_r : std_logic_vector(1 downto 0) >>;
+    alias p_pc_reply       is << signal .tb_cpu_program.dut.cpu_frontend_i.pc_reply_s : std_logic >>;
+    alias p_mem_return_req is << signal .tb_cpu_program.dut.cpu_frontend_i.mem_return_req_s : std_logic >>;
+    alias p_id_is_halt     is << signal .tb_cpu_program.dut.cpu_frontend_i.id_is_halt_s : std_logic >>;
+    alias p_id_sw_int      is << signal .tb_cpu_program.dut.cpu_frontend_i.id_sw_int_s : std_logic >>;
+    alias p_sw_pending     is << signal .tb_cpu_program.dut.cpu_frontend_i.sw_pending_r : std_logic >>;
+    alias p_hw_req         is << signal .tb_cpu_program.dut.cpu_frontend_i.hw_req_s : std_logic >>;
 
     -- Image state
     variable img          : image_t;
@@ -237,38 +284,49 @@ begin
     variable err_msg      : line;
 
     -- Stimulus list
-    variable stims        : stim_arr_t := (others => (STIM_NONE, 0, (others => '0'), false));
+    variable stims        : stim_arr_t := (others => EMPTY_STIM);
     variable stim_cnt     : natural := 0;
 
     -- Expectation state
-    variable has_expect      : boolean := false;
-    variable check_outs      : boolean := false;
-    variable exp_outs        : out_exp_arr_t := (others => (others => '0'));
-    variable exp_out_cnt     : natural := 0;
-    variable check_mems      : boolean := false;
-    variable exp_mems        : mem_wr_arr_t := (others => ((others => '0'), (others => '0')));
-    variable exp_mem_cnt     : natural := 0;
-    variable exp_regs        : reg_exp_arr_t := (others => (others => '0'));
-    variable exp_reg_en      : reg_chk_arr_t := (others => false);
-    variable check_sp        : boolean := false;
-    variable exp_sp          : addr_t := x"FFF";
-    variable check_ccr       : boolean := false;
-    variable exp_ccr         : std_logic_vector(2 downto 0) := "000";
-    variable check_pushes    : boolean := false;
-    variable exp_pushes      : natural := 0;
-    variable check_rtis      : boolean := false;
-    variable exp_rtis        : natural := 0;
-    variable check_rets      : boolean := false;
-    variable exp_rets        : natural := 0;
-    variable check_redirs    : boolean := false;
-    variable exp_redirs      : natural := 0;
-    variable min_redirs      : natural := 0;
-    variable req_load_stall  : boolean := false;
-    variable req_w2_replay   : boolean := false;
-    variable req_stolen_port : boolean := false;
-    variable exp_final_mem_a : addr_t  := (others => '0');
-    variable exp_final_mem_d : word_t  := (others => '0');
-    variable check_final_mem : boolean := false;
+    variable has_expect           : boolean := false;
+    variable expect_directive_cnt : natural := 0;
+    variable check_outs           : boolean := false;
+    variable exp_outs             : out_exp_arr_t := (others => (others => '0'));
+    variable exp_out_cnt          : natural := 0;
+    variable check_mems           : boolean := false;
+    variable exp_mems             : mem_wr_arr_t := (others => ((others => '0'), (others => '0')));
+    variable exp_mem_cnt          : natural := 0;
+    variable check_wbs            : boolean := false;
+    variable exp_wbs              : wb_exp_arr_t := (others => (0, (others => '0')));
+    variable exp_wb_cnt           : natural := 0;
+    variable exp_regs             : reg_exp_arr_t := (others => (others => '0'));
+    variable exp_reg_en           : reg_chk_arr_t := (others => false);
+    variable check_sp             : boolean := false;
+    variable exp_sp               : addr_t := x"FFF";
+    variable check_ccr            : boolean := false;
+    variable exp_ccr              : std_logic_vector(2 downto 0) := "000";
+    variable check_pushes         : boolean := false;
+    variable exp_pushes           : natural := 0;
+    variable check_rtis           : boolean := false;
+    variable exp_rtis             : natural := 0;
+    variable check_rets           : boolean := false;
+    variable exp_rets             : natural := 0;
+    variable check_redirs         : boolean := false;
+    variable exp_redirs           : natural := 0;
+    variable min_redirs           : natural := 0;
+    variable req_load_stall       : boolean := false;
+    variable req_w2_replay        : boolean := false;
+    variable req_w2_replay_at     : boolean := false;
+    variable exp_w2_replay_addr   : addr_t  := (others => '0');
+    variable exp_w2_replay_imm    : imm_t   := (others => '0');
+    variable seen_w2_replay_at    : boolean := false;
+    variable req_stolen_port      : boolean := false;
+    variable req_stolen_port_at   : boolean := false;
+    variable exp_stolen_port_addr : addr_t  := (others => '0');
+    variable seen_stolen_port_at  : boolean := false;
+    variable exp_final_mem_a      : addr_t  := (others => '0');
+    variable exp_final_mem_d      : word_t  := (others => '0');
+    variable check_final_mem      : boolean := false;
 
     -- Observed state & counters
     variable obs_regs        : reg_exp_arr_t := (others => (others => '0'));
@@ -283,55 +341,77 @@ begin
     variable obs_issues      : natural := 0;
     variable obs_load_stalls : natural := 0;
     variable obs_fetch_gaps  : natural := 0;
+    variable obs_ctrl_waits  : natural := 0;
+    variable obs_drain_waits : natural := 0;
     variable obs_w2_replays  : natural := 0;
     variable obs_stolen_port : natural := 0;
     variable obs_wb_writes   : natural := 0;
     variable obs_halted      : boolean := false;
+    variable halt_quiet_done : boolean := false;
     variable quiet_cnt       : natural := 0;
     variable expected_out    : word_t  := (others => '0');
     variable warm_rst_rem    : natural := 0;
     variable isr_cyc_cnt     : natural := 0;
-    variable seen_w2_wait    : boolean := false;
     variable mem_wr_seen_cnt : natural := 0;
+    variable wb_load_seen    : natural := 0;
     variable trace_cyc       : natural := 0;
 
+    -- Strict Word 2 replay state (tied to surviving header + Word 2 address + retry grant)
+    variable w2_track_active  : boolean  := false;
+    variable w2_track_retried : boolean  := false;
+    variable w2_track_hdr     : header_t := (others => '0');
+    variable w2_track_addr    : addr_t   := (others => '0');
+
     -- Pre-edge sampled values
-    variable s_out_we        : std_logic;
-    variable s_raw_out       : word_t;
-    variable s_rf_we         : std_logic;
-    variable s_wb_rd         : reg_idx_t;
-    variable s_wb_data       : word_t;
-    variable s_ram_we        : std_logic;
-    variable s_ram_addr      : addr_t;
-    variable s_ram_wdata     : word_t;
-    variable s_fsm_push      : std_logic;
-    variable s_restore_rti   : std_logic;
-    variable s_mem_ret       : std_logic;
-    variable s_mem_rti       : std_logic;
-    variable s_mem_read      : std_logic;
-    variable s_mem_write     : std_logic;
-    variable s_mem_addr      : addr_t;
-    variable s_branch_redir  : std_logic;
-    variable s_branch_pc     : addr_t;
-    variable s_issue         : std_logic;
-    variable s_id_valid      : std_logic;
-    variable s_two_word      : std_logic;
-    variable s_is_swap       : std_logic;
-    variable s_swap_step     : std_logic;
-    variable s_load_stall    : std_logic;
-    variable s_id_next_pc    : addr_t;
-    variable s_fetch_pc      : addr_t;
-    variable s_sp_addr       : addr_t;
-    variable s_halted        : std_logic;
-    variable s_rst           : std_logic;
-    variable s_in_isr        : std_logic;
+    variable s_out_we         : std_logic;
+    variable s_raw_out        : word_t;
+    variable s_rf_we          : std_logic;
+    variable s_wb_rd          : reg_idx_t;
+    variable s_wb_data        : word_t;
+    variable s_wb_rd_val      : std_logic;
+    variable s_ram_we         : std_logic;
+    variable s_ram_addr       : addr_t;
+    variable s_ram_wdata      : word_t;
+    variable s_fsm_push       : std_logic;
+    variable s_restore_rti    : std_logic;
+    variable s_mem_ret        : std_logic;
+    variable s_mem_rti        : std_logic;
+    variable s_mem_read       : std_logic;
+    variable s_mem_write      : std_logic;
+    variable s_mem_addr       : addr_t;
+    variable s_branch_redir   : std_logic;
+    variable s_branch_pc      : addr_t;
+    variable s_issue          : std_logic;
+    variable s_id_valid       : std_logic;
+    variable s_id_header      : header_t;
+    variable s_id_pc_p1       : addr_t;
+    variable s_two_word       : std_logic;
+    variable s_is_swap        : std_logic;
+    variable s_swap_step      : std_logic;
+    variable s_load_stall     : std_logic;
+    variable s_id_next_pc     : addr_t;
+    variable s_fetch_pc       : addr_t;
+    variable s_fetch_addr     : addr_t;
+    variable s_fetch_want     : std_logic;
+    variable s_fetch_grant    : std_logic;
+    variable s_fetch_need_w2  : std_logic;
+    variable s_fsm_state      : std_logic_vector(1 downto 0);
+    variable s_pc_reply       : std_logic;
+    variable s_mem_return_req : std_logic;
+    variable s_id_is_halt     : std_logic;
+    variable s_id_sw_int      : std_logic;
+    variable s_sw_pending     : std_logic;
+    variable s_hw_req         : std_logic;
+    variable s_sp_addr        : addr_t;
+    variable s_halted         : std_logic;
+    variable s_rst            : std_logic;
+    variable s_in_isr         : std_logic;
 
     -- File handles
     file f_in    : text;
     file f_trace : text;
     variable f_stat  : file_open_status;
     variable ln      : line;
-    variable out_ln  : line;
     variable pos     : integer;
     variable t1, t2, t3 : string(1 to 64);
     variable l1, l2, l3 : natural;
@@ -351,6 +431,7 @@ begin
     procedure load_stim_file is
       variable s_str : string(1 to 256);
       variable slen  : natural;
+      variable rec   : stim_rec_t;
     begin
       if STIM_FILE'length = 0 then
         return;
@@ -374,40 +455,52 @@ begin
         next_token(s_str(1 to slen), pos, t2, l2);
         next_token(s_str(1 to slen), pos, t3, l3);
 
+        check(stim_cnt <= stims'high, "tb_cpu_program: STIM_FILE exceeds maximum entries");
+        rec := EMPTY_STIM;
+        copy_desc(s_str(1 to slen), rec.desc, rec.desc_len);
+
         if t1(1 to l1) = "IN_CYC" then
-          stims(stim_cnt) := (STIM_IN_CYC, parse_dec_nat(t2(1 to l2)), parse_hex_slv(t3(1 to l3), 32), false);
-          stim_cnt := stim_cnt + 1;
+          rec.kind := STIM_IN_CYC;
+          rec.arg1 := parse_dec_nat(t2(1 to l2));
+          rec.arg2 := parse_hex_slv(t3(1 to l3), 32);
         elsif t1(1 to l1) = "HW_CYC" then
-          stims(stim_cnt) := (STIM_HW_CYC, parse_dec_nat(t2(1 to l2)), (others => '0'), false);
-          stim_cnt := stim_cnt + 1;
+          rec.kind := STIM_HW_CYC;
+          rec.arg1 := parse_dec_nat(t2(1 to l2));
         elsif t1(1 to l1) = "HW_ON_ISSUE_NEXTPC" then
-          stims(stim_cnt) := (STIM_HW_ON_ISSUE_NEXTPC, to_integer(unsigned(parse_hex_slv(t2(1 to l2), 12))), (others => '0'), false);
-          stim_cnt := stim_cnt + 1;
+          rec.kind := STIM_HW_ON_ISSUE_NEXTPC;
+          rec.arg1 := to_integer(unsigned(parse_hex_slv(t2(1 to l2), 12)));
         elsif t1(1 to l1) = "HW_ON_SWAP_STEP0" then
-          stims(stim_cnt) := (STIM_HW_ON_SWAP_STEP0, 0, (others => '0'), false);
-          stim_cnt := stim_cnt + 1;
+          rec.kind := STIM_HW_ON_SWAP_STEP0;
         elsif t1(1 to l1) = "HW_ON_REDIRECT" then
+          rec.kind := STIM_HW_ON_REDIRECT;
           if l2 > 0 then
-            stims(stim_cnt) := (STIM_HW_ON_REDIRECT, to_integer(unsigned(parse_hex_slv(t2(1 to l2), 12))) + 1, (others => '0'), false);
+            rec.arg1 := to_integer(unsigned(parse_hex_slv(t2(1 to l2), 12))) + 1;
           else
-            stims(stim_cnt) := (STIM_HW_ON_REDIRECT, 0, (others => '0'), false);
+            rec.arg1 := 0;
           end if;
-          stim_cnt := stim_cnt + 1;
         elsif t1(1 to l1) = "HW_IN_ISR_DELAY" then
-          stims(stim_cnt) := (STIM_HW_IN_ISR_DELAY, parse_dec_nat(t2(1 to l2)), (others => '0'), false);
-          stim_cnt := stim_cnt + 1;
+          rec.kind := STIM_HW_IN_ISR_DELAY;
+          rec.arg1 := parse_dec_nat(t2(1 to l2));
         elsif t1(1 to l1) = "RST_CYC" then
-          stims(stim_cnt) := (STIM_RST_CYC, parse_dec_nat(t2(1 to l2)),
-                              std_logic_vector(to_unsigned(parse_dec_nat(t3(1 to l3)), 32)), false);
-          stim_cnt := stim_cnt + 1;
+          rec.kind := STIM_RST_CYC;
+          rec.arg1 := parse_dec_nat(t2(1 to l2));
+          rec.arg2 := std_logic_vector(to_unsigned(parse_dec_nat(t3(1 to l3)), 32));
         elsif t1(1 to l1) = "RST_ON_MEM_WR" then
           -- arg1 = 1-based store ordinal to cancel with warm reset; arg2 = reset cycles
-          stims(stim_cnt) := (STIM_RST_ON_MEM_WR, parse_dec_nat(t2(1 to l2)),
-                              std_logic_vector(to_unsigned(parse_dec_nat(t3(1 to l3)), 32)), false);
-          stim_cnt := stim_cnt + 1;
+          rec.kind := STIM_RST_ON_MEM_WR;
+          rec.arg1 := parse_dec_nat(t2(1 to l2));
+          rec.arg2 := std_logic_vector(to_unsigned(parse_dec_nat(t3(1 to l3)), 32));
+        elsif t1(1 to l1) = "RST_ON_WB_LOAD" then
+          -- arg1 = 1-based live wb_read_valid ordinal to cancel with warm reset; arg2 = reset cycles
+          rec.kind := STIM_RST_ON_WB_LOAD;
+          rec.arg1 := parse_dec_nat(t2(1 to l2));
+          rec.arg2 := std_logic_vector(to_unsigned(parse_dec_nat(t3(1 to l3)), 32));
         else
           check(false, "tb_cpu_program: unknown STIM directive '" & t1(1 to l1) & "'");
         end if;
+
+        stims(stim_cnt) := rec;
+        stim_cnt := stim_cnt + 1;
       end loop;
       file_close(f_in);
     end procedure;
@@ -440,20 +533,34 @@ begin
         next_token(s_str(1 to slen), pos, t2, l2);
         next_token(s_str(1 to slen), pos, t3, l3);
 
+        expect_directive_cnt := expect_directive_cnt + 1;
+
         if t1(1 to l1) = "CHECK_OUTS" then
           check_outs := true;
         elsif t1(1 to l1) = "OUT" then
           check_outs := true;
+          check(exp_out_cnt <= exp_outs'high, "tb_cpu_program: too many OUT expectations");
           exp_outs(exp_out_cnt) := parse_hex_slv(t2(1 to l2), 32);
           exp_out_cnt := exp_out_cnt + 1;
         elsif t1(1 to l1) = "CHECK_MEM_WRS" then
           check_mems := true;
         elsif t1(1 to l1) = "MEM_WR" then
           check_mems := true;
+          check(exp_mem_cnt <= exp_mems'high, "tb_cpu_program: too many MEM_WR expectations");
           exp_mems(exp_mem_cnt) := (parse_hex_slv(t2(1 to l2), 12), parse_hex_slv(t3(1 to l3), 32));
           exp_mem_cnt := exp_mem_cnt + 1;
+        elsif t1(1 to l1) = "CHECK_WBS" then
+          check_wbs := true;
+        elsif t1(1 to l1) = "WB" then
+          check_wbs := true;
+          rd_idx := parse_dec_nat(t2(1 to l2));
+          check(rd_idx <= 7, "tb_cpu_program: WB register index out of range 0..7");
+          check(exp_wb_cnt <= exp_wbs'high, "tb_cpu_program: too many WB expectations");
+          exp_wbs(exp_wb_cnt) := (rd_idx, parse_hex_slv(t3(1 to l3), 32));
+          exp_wb_cnt := exp_wb_cnt + 1;
         elsif t1(1 to l1) = "REG" then
           rd_idx := parse_dec_nat(t2(1 to l2));
+          check(rd_idx <= 7, "tb_cpu_program: REG index out of range 0..7");
           exp_reg_en(rd_idx) := true;
           exp_regs(rd_idx)   := parse_hex_slv(t3(1 to l3), 32);
         elsif t1(1 to l1) = "SP" then
@@ -480,8 +587,17 @@ begin
           req_load_stall := true;
         elsif t1(1 to l1) = "REQ_W2_REPLAY" then
           req_w2_replay := true;
+        elsif t1(1 to l1) = "REQ_W2_REPLAY_AT" then
+          req_w2_replay      := true;
+          req_w2_replay_at   := true;
+          exp_w2_replay_addr := parse_hex_slv(t2(1 to l2), 12);
+          exp_w2_replay_imm  := parse_hex_slv(t3(1 to l3), 16);
         elsif t1(1 to l1) = "REQ_STOLEN_PORT" then
           req_stolen_port := true;
+        elsif t1(1 to l1) = "REQ_STOLEN_PORT_AT" then
+          req_stolen_port      := true;
+          req_stolen_port_at   := true;
+          exp_stolen_port_addr := parse_hex_slv(t2(1 to l2), 12);
         elsif t1(1 to l1) = "FINAL_MEM" then
           check_final_mem := true;
           exp_final_mem_a := parse_hex_slv(t2(1 to l2), 12);
@@ -491,6 +607,10 @@ begin
         end if;
       end loop;
       file_close(f_in);
+
+      check(expect_directive_cnt > 0,
+            "tb_cpu_program: EXPECT_FILE '" & EXPECT_FILE &
+            "' contains zero expectation directives (empty expectation file rejected in checked mode)");
     end procedure;
 
   begin
@@ -514,6 +634,10 @@ begin
     -- 2. Load optional stimulus & expectation files
     load_stim_file;
     load_expect_file;
+    if STIM_FILE'length > 0 and (has_expect or REQUIRE_STIM_FIRED) then
+      check(stim_cnt > 0,
+            "tb_cpu_program: STIM_FILE '" & STIM_FILE & "' contains zero stimulus directives");
+    end if;
 
     -- 3. Preload all 4096 words while holding rst='1' and hwint='0'
     rst     <= '1';
@@ -557,9 +681,11 @@ begin
             in_cur := stims(i).arg2;
             in_port <= in_cur;
             stims(i).fired := true;
+            log_line("CYC " & integer'image(cyc) & " STIM_FIRED " & stims(i).desc(1 to stims(i).desc_len));
           elsif stims(i).kind = STIM_RST_CYC and stims(i).arg1 = cyc then
             warm_rst_rem := to_integer(unsigned(stims(i).arg2));
             stims(i).fired := true;
+            log_line("CYC " & integer'image(cyc) & " STIM_FIRED " & stims(i).desc(1 to stims(i).desc_len));
           end if;
         end if;
       end loop;
@@ -567,7 +693,7 @@ begin
       -- Let registered state settle before checking condition-triggered HW/RST stimuli
       wait for 1 ns;
 
-      -- Check event-triggered warm reset (e.g., reset during live MEM store!)
+      -- Check event-triggered warm reset (during live MEM store OR live pending WB load response!)
       if warm_rst_rem = 0 then
         for i in 0 to stim_cnt-1 loop
           if not stims(i).fired and stims(i).kind = STIM_RST_ON_MEM_WR then
@@ -576,6 +702,14 @@ begin
               stims(i).fired := true;
               log_line("CYC " & integer'image(cyc) & " STIM_WARM_RST_ON_MEM_WR addr=" &
                        to_hstring(p_ram_addr) & " data=" & to_hstring(p_ram_wdata));
+            end if;
+          elsif not stims(i).fired and stims(i).kind = STIM_RST_ON_WB_LOAD then
+            if p_wb_rd_val = '1' and (wb_load_seen + 1 = stims(i).arg1) then
+              warm_rst_rem := to_integer(unsigned(stims(i).arg2));
+              stims(i).fired := true;
+              log_line("CYC " & integer'image(cyc) & " STIM_WARM_RST_ON_WB_LOAD wb_rd=R" &
+                       integer'image(to_integer(unsigned(p_wb_rd))) &
+                       " ram_q=" & to_hstring(p_ram_q));
             end if;
           end if;
         end loop;
@@ -595,22 +729,27 @@ begin
             if stims(i).kind = STIM_HW_CYC and stims(i).arg1 = cyc then
               hw_next := '1';
               stims(i).fired := true;
+              log_line("CYC " & integer'image(cyc) & " STIM_FIRED " & stims(i).desc(1 to stims(i).desc_len));
             elsif stims(i).kind = STIM_HW_ON_ISSUE_NEXTPC and p_issue = '1' and
                   to_integer(unsigned(p_id_next_pc)) = stims(i).arg1 then
               hw_next := '1';
               stims(i).fired := true;
+              log_line("CYC " & integer'image(cyc) & " STIM_FIRED " & stims(i).desc(1 to stims(i).desc_len));
             elsif stims(i).kind = STIM_HW_ON_SWAP_STEP0 and p_issue = '1' and
                   p_is_swap = '1' and p_swap_step = '0' then
               hw_next := '1';
               stims(i).fired := true;
+              log_line("CYC " & integer'image(cyc) & " STIM_FIRED " & stims(i).desc(1 to stims(i).desc_len));
             elsif stims(i).kind = STIM_HW_ON_REDIRECT and p_branch_redir = '1' and
                   (stims(i).arg1 = 0 or to_integer(unsigned(p_branch_pc)) = stims(i).arg1 - 1) then
               hw_next := '1';
               stims(i).fired := true;
+              log_line("CYC " & integer'image(cyc) & " STIM_FIRED " & stims(i).desc(1 to stims(i).desc_len));
             elsif stims(i).kind = STIM_HW_IN_ISR_DELAY and p_in_isr = '1' and
                   isr_cyc_cnt >= stims(i).arg1 then
               hw_next := '1';
               stims(i).fired := true;
+              log_line("CYC " & integer'image(cyc) & " STIM_FIRED " & stims(i).desc(1 to stims(i).desc_len));
             end if;
           end if;
         end loop;
@@ -621,35 +760,49 @@ begin
       wait for 2 ns;
 
       -- Sample pre-edge observables
-      s_rst          := rst;
-      s_out_we       := p_out_we;
-      s_raw_out      := p_raw_out;
-      s_rf_we        := p_rf_we;
-      s_wb_rd        := p_wb_rd;
-      s_wb_data      := p_wb_data;
-      s_ram_we       := p_ram_we;
-      s_ram_addr     := p_ram_addr;
-      s_ram_wdata    := p_ram_wdata;
-      s_fsm_push     := p_fsm_push;
-      s_restore_rti  := p_restore_rti;
-      s_mem_ret      := p_mem_ret;
-      s_mem_rti      := p_mem_rti;
-      s_mem_read     := p_mem_read;
-      s_mem_write    := p_mem_write;
-      s_mem_addr     := p_mem_addr;
-      s_branch_redir := p_branch_redir;
-      s_branch_pc    := p_branch_pc;
-      s_issue        := p_issue;
-      s_id_valid     := p_id_valid;
-      s_two_word     := p_two_word;
-      s_is_swap      := p_is_swap;
-      s_swap_step    := p_swap_step;
-      s_load_stall   := p_load_stall;
-      s_id_next_pc   := p_id_next_pc;
-      s_fetch_pc     := std_logic_vector(p_fetch_pc);
-      s_sp_addr      := p_sp_addr;
-      s_halted       := p_halted;
-      s_in_isr       := p_in_isr;
+      s_rst            := rst;
+      s_out_we         := p_out_we;
+      s_raw_out        := p_raw_out;
+      s_rf_we          := p_rf_we;
+      s_wb_rd          := p_wb_rd;
+      s_wb_data        := p_wb_data;
+      s_wb_rd_val      := p_wb_rd_val;
+      s_ram_we         := p_ram_we;
+      s_ram_addr       := p_ram_addr;
+      s_ram_wdata      := p_ram_wdata;
+      s_fsm_push       := p_fsm_push;
+      s_restore_rti    := p_restore_rti;
+      s_mem_ret        := p_mem_ret;
+      s_mem_rti        := p_mem_rti;
+      s_mem_read       := p_mem_read;
+      s_mem_write      := p_mem_write;
+      s_mem_addr       := p_mem_addr;
+      s_branch_redir   := p_branch_redir;
+      s_branch_pc      := p_branch_pc;
+      s_issue          := p_issue;
+      s_id_valid       := p_id_valid;
+      s_id_header      := p_id_header;
+      s_id_pc_p1       := std_logic_vector(p_id_pc_p1);
+      s_two_word       := p_two_word;
+      s_is_swap        := p_is_swap;
+      s_swap_step      := p_swap_step;
+      s_load_stall     := p_load_stall;
+      s_id_next_pc     := p_id_next_pc;
+      s_fetch_pc       := std_logic_vector(p_fetch_pc);
+      s_fetch_addr     := std_logic_vector(p_fetch_addr);
+      s_fetch_want     := p_fetch_want;
+      s_fetch_grant    := p_fetch_grant;
+      s_fetch_need_w2  := p_fetch_need_w2;
+      s_fsm_state      := p_fsm_state;
+      s_pc_reply       := p_pc_reply;
+      s_mem_return_req := p_mem_return_req;
+      s_id_is_halt     := p_id_is_halt;
+      s_id_sw_int      := p_id_sw_int;
+      s_sw_pending     := p_sw_pending;
+      s_hw_req         := p_hw_req;
+      s_sp_addr        := p_sp_addr;
+      s_halted         := p_halted;
+      s_in_isr         := p_in_isr;
 
       if s_in_isr = '1' and s_rst = '0' then
         isr_cyc_cnt := isr_cyc_cnt + 1;
@@ -659,53 +812,125 @@ begin
 
       -- Pre-edge checks & event logging
       if s_rst = '1' then
-        check(s_ram_we = '0', "CYC " & integer'image(cyc) & ": warm reset must suppress ram_we");
-        check(s_out_we = '0', "CYC " & integer'image(cyc) & ": warm reset must suppress out_we");
-        check(s_rf_we  = '0', "CYC " & integer'image(cyc) & ": warm reset must suppress rf_we");
-        check(s_issue  = '0', "CYC " & integer'image(cyc) & ": warm reset must suppress issue");
+        check(s_ram_we    = '0', "CYC " & integer'image(cyc) & ": warm reset must suppress ram_we");
+        check(s_out_we    = '0', "CYC " & integer'image(cyc) & ": warm reset must suppress out_we");
+        check(s_rf_we     = '0', "CYC " & integer'image(cyc) & ": warm reset must suppress rf_we");
+        check(s_wb_rd_val = '0', "CYC " & integer'image(cyc) & ": warm reset must suppress wb_read_valid");
+        check(s_issue     = '0', "CYC " & integer'image(cyc) & ": warm reset must suppress issue");
+        -- Reset per-boot halt bookkeeping and stale Word 2 replay tracker on legal warm reset
+        obs_halted       := false;
+        halt_quiet_done  := false;
+        quiet_cnt        := 0;
+        w2_track_active  := false;
+        w2_track_retried := false;
         log_line("CYC " & integer'image(cyc) & " WARM_RST");
       else
+        if s_wb_rd_val = '1' then
+          wb_load_seen := wb_load_seen + 1;
+        end if;
+
         -- Quiet-period checks after halt
         if s_halted = '1' then
-          check(s_ram_we = '0',   "CYC " & integer'image(cyc) & ": halted must not write RAM");
-          check(s_out_we = '0',   "CYC " & integer'image(cyc) & ": halted must not strobe OUT");
-          check(s_rf_we  = '0',   "CYC " & integer'image(cyc) & ": halted must not write RF");
-          check(s_issue  = '0',   "CYC " & integer'image(cyc) & ": halted must not issue");
+          check(s_ram_we   = '0', "CYC " & integer'image(cyc) & ": halted must not write RAM");
+          check(s_out_we   = '0', "CYC " & integer'image(cyc) & ": halted must not strobe OUT");
+          check(s_rf_we    = '0', "CYC " & integer'image(cyc) & ": halted must not write RF");
+          check(s_issue    = '0', "CYC " & integer'image(cyc) & ": halted must not issue");
           check(s_fsm_push = '0', "CYC " & integer'image(cyc) & ": halted must not push");
         end if;
 
-        -- Track issue, load stalls, fetch gaps, Word 2 replay & stolen fetch port
+        -- Clear stale Word 2 tracking on squash, return, PC reply, interrupt push, invalid ID, or different instruction
+        if s_branch_redir = '1' or s_pc_reply = '1' or s_mem_return_req = '1' or
+           s_fsm_push = '1' or s_id_valid = '0' then
+          w2_track_active  := false;
+          w2_track_retried := false;
+        elsif w2_track_active and (s_id_header /= w2_track_hdr or s_id_pc_p1 /= w2_track_addr) then
+          w2_track_active  := false;
+          w2_track_retried := false;
+        end if;
+
+        -- Track genuine stolen fetch port: active fetch demand denied by competing data request
+        if s_halted = '0' and s_fetch_want = '1' and s_fetch_grant = '0' and
+           (s_mem_read = '1' or s_mem_write = '1') then
+          obs_stolen_port := obs_stolen_port + 1;
+          log_line("CYC " & integer'image(cyc) & " STOLEN_PORT ram_addr=" & to_hstring(s_ram_addr) &
+                   " fetch_addr=" & to_hstring(s_fetch_addr) &
+                   " mem_rd=" & std_logic'image(s_mem_read) &
+                   " mem_wr=" & std_logic'image(s_mem_write));
+          if req_stolen_port_at and s_ram_addr = exp_stolen_port_addr then
+            seen_stolen_port_at := true;
+          end if;
+        end if;
+
+        -- Track Word 2 lost/deferred wait and actual RAM fetch retry on the same surviving header/address
+        if s_halted = '0' and s_fetch_need_w2 = '1' and
+           s_branch_redir = '0' and s_pc_reply = '0' and s_mem_return_req = '0' and s_fsm_push = '0' then
+          if not w2_track_active then
+            w2_track_active  := true;
+            w2_track_retried := false;
+            w2_track_hdr     := s_id_header;
+            w2_track_addr    := s_id_pc_p1;
+          end if;
+          if s_fetch_grant = '1' and s_ram_addr = w2_track_addr then
+            w2_track_retried := true;
+          end if;
+        end if;
+
+        -- Track issue vs. cleanly partitioned non-issue cycles (ctrl waits, drain/halt waits, load stalls, pure fetch gaps)
         if s_issue = '1' then
           obs_issues := obs_issues + 1;
-          if s_two_word = '1' and seen_w2_wait then
+          if s_two_word = '1' and w2_track_active and w2_track_retried and
+             s_id_header = w2_track_hdr and s_id_pc_p1 = w2_track_addr then
+            check_equal(p_id_imm, obs_ram(to_integer(unsigned(w2_track_addr)))(15 downto 0),
+                        TEST_NAME & " cyc=" & integer'image(cyc) &
+                        ": Word 2 replay immediate mismatch at w2_addr=" & to_hstring(w2_track_addr));
             obs_w2_replays := obs_w2_replays + 1;
-            seen_w2_wait := false;
+            log_line("CYC " & integer'image(cyc) & " W2_REPLAY w2_addr=" & to_hstring(w2_track_addr) &
+                     " imm=" & to_hstring(p_id_imm));
+            if req_w2_replay_at and w2_track_addr = exp_w2_replay_addr and p_id_imm = exp_w2_replay_imm then
+              seen_w2_replay_at := true;
+            end if;
           end if;
+          w2_track_active  := false;
+          w2_track_retried := false;
           log_line("CYC " & integer'image(cyc) & " ISSUE next_pc=" & to_hstring(s_id_next_pc) &
-                   " hdr=" & to_string(p_id_header) & " imm=" & to_hstring(p_id_imm) &
+                   " hdr=" & to_string(s_id_header) & " imm=" & to_hstring(p_id_imm) &
                    " step=" & std_logic'image(s_swap_step) & " fetch_pc=" & to_hstring(s_fetch_pc));
         elsif s_halted = '0' then
-          if s_id_valid = '1' and s_load_stall = '1' then
+          if s_fsm_state = "01" or s_pc_reply = '1' or s_mem_return_req = '1' or s_branch_redir = '1' then
+            obs_ctrl_waits := obs_ctrl_waits + 1;
+          elsif s_fsm_push = '1' or s_sw_pending = '1' or s_id_is_halt = '1' or
+                s_id_sw_int = '1' or (s_hw_req = '1' and s_id_valid = '0') then
+            obs_drain_waits := obs_drain_waits + 1;
+          elsif s_id_valid = '1' and s_load_stall = '1' then
             obs_load_stalls := obs_load_stalls + 1;
-            if s_two_word = '1' then seen_w2_wait := true; end if;
-          elsif s_id_valid = '0' or s_two_word = '1' then
+          else
             obs_fetch_gaps := obs_fetch_gaps + 1;
-            if s_id_valid = '1' and s_two_word = '1' then seen_w2_wait := true; end if;
           end if;
         end if;
 
-        if (s_mem_read = '1' or s_mem_write = '1') and s_halted = '0' then
-          obs_stolen_port := obs_stolen_port + 1;
-        end if;
-
-        -- RF writeback event
+        -- RF writeback event (exact ordered (rd, data) verification when CHECK_WBS enabled!)
         if s_rf_we = '1' then
           rd_idx := to_integer(unsigned(s_wb_rd));
           obs_regs(rd_idx)        := s_wb_data;
           obs_reg_written(rd_idx) := true;
-          obs_wb_writes           := obs_wb_writes + 1;
           log_line("CYC " & integer'image(cyc) & " WB R" & integer'image(rd_idx) &
                    "=" & to_hstring(s_wb_data));
+          if check_wbs then
+            if obs_wb_writes >= exp_wb_cnt then
+              check(false,
+                    TEST_NAME & " cyc=" & integer'image(cyc) & " fetch_pc=" & to_hstring(s_fetch_pc) &
+                    ": unexpected extra WB #" & integer'image(obs_wb_writes) &
+                    " R" & integer'image(rd_idx) & "=" & to_hstring(s_wb_data) &
+                    " (expected " & integer'image(exp_wb_cnt) & " total)");
+            else
+              check(rd_idx = exp_wbs(obs_wb_writes).rd and s_wb_data = exp_wbs(obs_wb_writes).data,
+                    TEST_NAME & " cyc=" & integer'image(cyc) & " WB #" & integer'image(obs_wb_writes) &
+                    " mismatch: got R" & integer'image(rd_idx) & "=" & to_hstring(s_wb_data) &
+                    ", expected R" & integer'image(exp_wbs(obs_wb_writes).rd) & "=" &
+                    to_hstring(exp_wbs(obs_wb_writes).data));
+            end if;
+          end if;
+          obs_wb_writes := obs_wb_writes + 1;
         end if;
 
         -- OUT strobe event (check order & value immediately!)
@@ -717,8 +942,10 @@ begin
                   TEST_NAME & " cyc=" & integer'image(cyc) & " fetch_pc=" & to_hstring(s_fetch_pc) &
                   ": unexpected extra OUT=" & to_hstring(s_raw_out) &
                   " (expected " & integer'image(exp_out_cnt) & " total)");
-            check_equal(s_raw_out, exp_outs(obs_out_cnt),
-                        TEST_NAME & " cyc=" & integer'image(cyc) & " OUT #" & integer'image(obs_out_cnt));
+            if obs_out_cnt < exp_out_cnt then
+              check_equal(s_raw_out, exp_outs(obs_out_cnt),
+                          TEST_NAME & " cyc=" & integer'image(cyc) & " OUT #" & integer'image(obs_out_cnt));
+            end if;
           end if;
           obs_out_cnt := obs_out_cnt + 1;
         end if;
@@ -735,10 +962,12 @@ begin
                   ": unexpected extra MEM_WR addr=" & to_hstring(s_ram_addr) &
                   " data=" & to_hstring(s_ram_wdata) &
                   " (expected " & integer'image(exp_mem_cnt) & " total)");
-            check_equal(s_ram_addr, exp_mems(obs_mem_cnt).addr,
-                        TEST_NAME & " cyc=" & integer'image(cyc) & " MEM_WR #" & integer'image(obs_mem_cnt) & " addr");
-            check_equal(s_ram_wdata, exp_mems(obs_mem_cnt).data,
-                        TEST_NAME & " cyc=" & integer'image(cyc) & " MEM_WR #" & integer'image(obs_mem_cnt) & " data");
+            if obs_mem_cnt < exp_mem_cnt then
+              check_equal(s_ram_addr, exp_mems(obs_mem_cnt).addr,
+                          TEST_NAME & " cyc=" & integer'image(cyc) & " MEM_WR #" & integer'image(obs_mem_cnt) & " addr");
+              check_equal(s_ram_wdata, exp_mems(obs_mem_cnt).data,
+                          TEST_NAME & " cyc=" & integer'image(cyc) & " MEM_WR #" & integer'image(obs_mem_cnt) & " data");
+            end if;
           end if;
           obs_mem_cnt := obs_mem_cnt + 1;
         end if;
@@ -779,27 +1008,38 @@ begin
         end if;
         check_equal(out_port, expected_out,
                     TEST_NAME & " cyc=" & integer'image(cyc) & ": held out_port mismatch");
-      end if;
 
-      -- Track halt & quiet period
-      if p_halted = '1' and rst = '0' then
-        if not obs_halted then
-          obs_halted := true;
-          log_line("CYC " & integer'image(cyc) & " HALTED sp=" & to_hstring(p_sp_addr) &
-                   " ccr=" & to_string(p_ccr) & " out_port=" & to_hstring(out_port));
+        -- Track halt, consecutive post-halt quiet window, and illegal halt drops without reset
+        if p_halted = '1' then
+          if not obs_halted then
+            obs_halted := true;
+            quiet_cnt  := 0;
+            log_line("CYC " & integer'image(cyc) & " HALTED sp=" & to_hstring(p_sp_addr) &
+                     " ccr=" & to_string(p_ccr) & " out_port=" & to_hstring(out_port));
+          else
+            -- Pre-edge s_halted was already '1' (all quiet checks ran) and stayed halted post-edge
+            quiet_cnt := quiet_cnt + 1;
+          end if;
+          if quiet_cnt >= QUIET_AFTER_HALT then
+            halt_quiet_done := true;
+            if STOP_ON_HALT then
+              exit;
+            end if;
+          end if;
+        else
+          if obs_halted then
+            check(false, TEST_NAME & " cyc=" & integer'image(cyc) &
+                  ": halted dropped to '0' without reset");
+          end if;
+          quiet_cnt := 0;
         end if;
-        quiet_cnt := quiet_cnt + 1;
-        if STOP_ON_HALT and quiet_cnt >= QUIET_AFTER_HALT then
-          exit;
-        end if;
-      else
-        quiet_cnt := 0;
       end if;
     end loop;
 
     -- 5. Summary & terminal expectation checks
     log_line("SUMMARY cycles=" & integer'image(trace_cyc + 1) &
              " halted=" & boolean'image(obs_halted) &
+             " quiet_cycles=" & integer'image(quiet_cnt) &
              " issues=" & integer'image(obs_issues) &
              " wb_wr=" & integer'image(obs_wb_writes) &
              " outs=" & integer'image(obs_out_cnt) &
@@ -810,24 +1050,50 @@ begin
              " rets=" & integer'image(obs_rets) &
              " load_stalls=" & integer'image(obs_load_stalls) &
              " fetch_gaps=" & integer'image(obs_fetch_gaps) &
+             " ctrl_waits=" & integer'image(obs_ctrl_waits) &
+             " drain_waits=" & integer'image(obs_drain_waits) &
              " w2_replays=" & integer'image(obs_w2_replays) &
              " stolen_port=" & integer'image(obs_stolen_port) &
              " sp=" & to_hstring(p_sp_addr) &
              " ccr=" & to_string(p_ccr) &
              " out_port=" & to_hstring(out_port));
 
+    -- Log any unfired stimuli before closing trace file so diagnostics are always flushed
+    if STIM_FILE'length > 0 then
+      for i in 0 to stim_cnt-1 loop
+        if not stims(i).fired then
+          log_line("UNFIRED_STIM " & stims(i).desc(1 to stims(i).desc_len));
+        end if;
+      end loop;
+    end if;
+
     if TRACE_FILE'length > 0 then
       file_close(f_trace);
     end if;
 
+    -- Fail checked/required runs if any requested stimulus never occurred
+    if STIM_FILE'length > 0 and (has_expect or REQUIRE_STIM_FIRED) then
+      for i in 0 to stim_cnt-1 loop
+        if not stims(i).fired then
+          check(false, TEST_NAME & ": required stimulus never fired: '" &
+                stims(i).desc(1 to stims(i).desc_len) & "'");
+        end if;
+      end loop;
+    end if;
+
     report TEST_NAME & ": cycles=" & integer'image(trace_cyc + 1) &
            " halted=" & boolean'image(obs_halted) &
+           " quiet=" & integer'image(quiet_cnt) &
            " issues=" & integer'image(obs_issues) &
+           " wb_wr=" & integer'image(obs_wb_writes) &
            " outs=" & integer'image(obs_out_cnt) &
            " mem_wrs=" & integer'image(obs_mem_cnt) &
            " load_stalls=" & integer'image(obs_load_stalls) &
            " fetch_gaps=" & integer'image(obs_fetch_gaps) &
+           " ctrl_waits=" & integer'image(obs_ctrl_waits) &
+           " drain_waits=" & integer'image(obs_drain_waits) &
            " w2_replays=" & integer'image(obs_w2_replays) &
+           " stolen_port=" & integer'image(obs_stolen_port) &
            " sp=" & to_hstring(p_sp_addr) &
            " ccr=" & to_string(p_ccr) &
            " out_port=" & to_hstring(out_port)
@@ -836,9 +1102,23 @@ begin
     if REQUIRE_HALT then
       check(obs_halted, TEST_NAME & ": TIMEOUT - processor did not halt within " &
             integer'image(MAX_CYCLES) & " cycles");
+      if obs_halted then
+        check(halt_quiet_done and quiet_cnt >= QUIET_AFTER_HALT,
+              TEST_NAME & ": INCOMPLETE HALT QUIET WINDOW - observed " &
+              integer'image(quiet_cnt) & " consecutive quiet cycles after halt, required " &
+              integer'image(QUIET_AFTER_HALT) & " within MAX_CYCLES=" & integer'image(MAX_CYCLES));
+      end if;
+    elsif has_expect and obs_halted then
+      check(halt_quiet_done and quiet_cnt >= QUIET_AFTER_HALT,
+            TEST_NAME & ": INCOMPLETE HALT QUIET WINDOW - observed " &
+            integer'image(quiet_cnt) & " consecutive quiet cycles after halt, required " &
+            integer'image(QUIET_AFTER_HALT));
     end if;
 
     if has_expect then
+      if check_wbs then
+        check_equal(obs_wb_writes, exp_wb_cnt, TEST_NAME & ": total WB count mismatch");
+      end if;
       if check_outs then
         check_equal(obs_out_cnt, exp_out_cnt, TEST_NAME & ": total OUT count mismatch");
       end if;
@@ -878,8 +1158,18 @@ begin
       if req_w2_replay then
         check(obs_w2_replays > 0, TEST_NAME & ": expected Word 2 replay > 0");
       end if;
+      if req_w2_replay_at then
+        check(seen_w2_replay_at,
+              TEST_NAME & ": expected Word 2 replay at w2_addr=" & to_hstring(exp_w2_replay_addr) &
+              " with imm=" & to_hstring(exp_w2_replay_imm) & " was not observed");
+      end if;
       if req_stolen_port then
         check(obs_stolen_port > 0, TEST_NAME & ": expected stolen fetch port > 0");
+      end if;
+      if req_stolen_port_at then
+        check(seen_stolen_port_at,
+              TEST_NAME & ": expected stolen fetch port by data access at ram_addr=" &
+              to_hstring(exp_stolen_port_addr) & " was not observed");
       end if;
       if check_final_mem then
         check_equal(obs_ram(to_integer(unsigned(exp_final_mem_a))), exp_final_mem_d,
