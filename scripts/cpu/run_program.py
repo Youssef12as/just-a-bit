@@ -23,7 +23,6 @@ Exit codes:
 from __future__ import annotations
 
 import argparse
-import datetime
 import hashlib
 import os
 import pathlib
@@ -151,11 +150,10 @@ def allocate_fresh_run_dir(
     if _is_link_or_reparse(validated_base):
         raise ValueError(f"Base output directory '{validated_base}' is a symlink or junction")
 
-    stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
     pid = os.getpid()
     for _ in range(16):
         nonce = uuid.uuid4().hex[:8]
-        child = validated_base / f"{safe_prefix}_{stamp}_{pid}_{nonce}"
+        child = validated_base / f"{safe_prefix[:3]}_{nonce}"
         try:
             child.mkdir(parents=False, exist_ok=False)
             (child / ".phase2c_owned_run").write_text(
@@ -378,7 +376,7 @@ def run_single_program(
     # 3. Write clean isolated Tcl driver inside actual_run_dir
     tcl_lines = [
         "onbreak {resume}",
-        "vlib work",
+        'if {[catch {vlib work} err]} { puts "CPU_RUN_ERR: vlib $err"; quit -force -code 1 }',
     ]
     for src in rtl_sources:
         tcl_lines.append(
@@ -434,6 +432,9 @@ def run_single_program(
         )
     except subprocess.TimeoutExpired:
         return 3, {"status": "WALL_TIMEOUT", "run_dir": str(actual_run_dir)}, f"Simulator wall-clock timeout ({wall_timeout}s) in {actual_run_dir}"
+    except OSError as exc:
+        err_msg = f"LAUNCH_ERROR: failed to launch simulator '{vsim_exe}' in '{actual_run_dir}': {exc}"
+        return 1, {"status": "LAUNCH_ERROR", "run_dir": str(actual_run_dir)}, err_msg
 
     full_log = proc.stdout + ("\n" + proc.stderr if proc.stderr else "")
     (actual_run_dir / "sim.log").write_text(full_log, encoding="utf-8", errors="replace")
@@ -473,6 +474,17 @@ def run_single_program(
     if "TIMEOUT - processor did not halt" in full_log:
         summary["status"] = "TIMEOUT"
         return 3, summary, full_log
+
+    launch_err_markers = (
+        "CPU_RUN_ERR:",
+        "(vlib-",
+        "Error loading design",
+        "Unable to open transcript",
+        "Fatal: (vsim-",
+    )
+    if any(marker in full_log for marker in launch_err_markers):
+        summary["status"] = "LAUNCH_ERROR"
+        return 1, summary, full_log
 
     summary["status"] = "FAILED"
     return 1, summary, full_log
@@ -594,7 +606,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     if rc != 0:
         for line in log.splitlines():
-            if "CHECK FAILED" in line or "IMAGE ERROR" in line or "CPU_RUN_ERR" in line or "Assembler failed" in line:
+            if (
+                "CHECK FAILED" in line
+                or "IMAGE ERROR" in line
+                or "CPU_RUN_ERR" in line
+                or "LAUNCH_ERROR" in line
+                or "Assembler failed" in line
+            ):
                 print(f"  DIAG: {line}", file=sys.stderr)
     return rc
 

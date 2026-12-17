@@ -36,9 +36,27 @@ import run_suite as rs  # noqa: E402
 
 def first_error_line(log: str) -> str:
     for ln in log.splitlines():
-        if "CHECK FAILED" in ln or "** Error:" in ln or "** Failure:" in ln:
+        if "CHECK FAILED" in ln or "LAUNCH_ERROR" in ln or "CPU_RUN_ERR" in ln or "** Error:" in ln or "** Failure:" in ln:
             return ln.strip()
     return "(no error line captured)"
+
+
+def verify_fault(label: str, ok: bool, summary: dict[str, str], log: str, expected_diag: str) -> bool:
+    """Require exact checker diagnostic and NEVER accept a launch/compile error or bare nonzero status."""
+    status = summary.get("status", "")
+    is_launch_err = status == "LAUNCH_ERROR" or "LAUNCH_ERROR:" in log or "CPU_RUN_ERR:" in log
+    caught = (not ok) and (not is_launch_err) and (expected_diag in log)
+    if caught:
+        verdict = "CAUGHT (PASS)"
+    elif is_launch_err:
+        verdict = "LAUNCH_ERROR (FAIL)"
+    elif ok:
+        verdict = "ESCAPED (FAIL)"
+    else:
+        verdict = "WRONG_ERROR (FAIL)"
+    print(f"FAULT {label:<36} {verdict}")
+    print(f"  first error: {first_error_line(log)}")
+    return caught
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -75,13 +93,14 @@ def main(argv: list[str] | None = None) -> int:
         pat_out.sub("out_port <= raw_out; -- FAULT F1: unlatched raw_out", orig_top, count=1),
         encoding="ascii",
     )
-    ok_f1, _, log_f1 = rs.run_case(
+    ok_f1, sum_f1, log_f1 = rs.run_case(
         cases["P7_out_hold"], alu_tag="fault_f1", alu_path=alu_src,
         top_path=f1_top, vsim_exe=vsim_exe, work_root=fault_root,
     )
-    f1_caught = not ok_f1
-    print(f"FAULT F1_unlatched_out (P7_out_hold):      {'CAUGHT (PASS)' if f1_caught else 'ESCAPED (FAIL)'}")
-    print(f"  first error: {first_error_line(log_f1)}")
+    f1_caught = verify_fault(
+        "F1_unlatched_out (P7_out_hold):", ok_f1, sum_f1, log_f1,
+        "CHECK FAILED: reset: out_port must reset to 0",
+    )
 
     # ------------------------------------------------------------------
     # Fault 1b: resets to 0 cleanly during rst='1', drops held OUT after rst='0'
@@ -95,13 +114,14 @@ def main(argv: list[str] | None = None) -> int:
         ),
         encoding="ascii",
     )
-    ok_f1b, _, log_f1b = rs.run_case(
+    ok_f1b, sum_f1b, log_f1b = rs.run_case(
         cases["P7_out_hold"], alu_tag="fault_f1b", alu_path=alu_src,
         top_path=f1b_top, vsim_exe=vsim_exe, work_root=fault_root,
     )
-    f1b_caught = not ok_f1b
-    print(f"FAULT F1b_midrun_out (P7_out_hold):        {'CAUGHT (PASS)' if f1b_caught else 'ESCAPED (FAIL)'}")
-    print(f"  first error: {first_error_line(log_f1b)}")
+    f1b_caught = verify_fault(
+        "F1b_midrun_out (P7_out_hold):", ok_f1b, sum_f1b, log_f1b,
+        "held out_port mismatch",
+    )
 
     # ------------------------------------------------------------------
     # Fault 2: inject a rogue hidden RAM write to 0xD00 on J1
@@ -141,13 +161,14 @@ def main(argv: list[str] | None = None) -> int:
     f2_top = fault_root / "processor_fault_rogue_write.vhd"
     f2_top.write_text(f2_text, encoding="ascii")
 
-    ok_f2, _, log_f2 = rs.run_case(
+    ok_f2, sum_f2, log_f2 = rs.run_case(
         cases["J1"], alu_tag="fault_f2", alu_path=alu_src,
         top_path=f2_top, vsim_exe=vsim_exe, work_root=fault_root,
     )
-    f2_caught = not ok_f2
-    print(f"FAULT F2_rogue_ram_write (J1):             {'CAUGHT (PASS)' if f2_caught else 'ESCAPED (FAIL)'}")
-    print(f"  first error: {first_error_line(log_f2)}")
+    f2_caught = verify_fault(
+        "F2_rogue_ram_write (J1):", ok_f2, sum_f2, log_f2,
+        "MEM_WR #0 addr",
+    )
 
     # ------------------------------------------------------------------
     # Fault 3: PR #8 Finding 3 repro — enable rf_we on OUT writing R7
@@ -174,13 +195,14 @@ def main(argv: list[str] | None = None) -> int:
     f3_be = fault_root / "cpu_backend_fault_out_wb.vhd"
     f3_be.write_text(f3_text, encoding="ascii")
 
-    ok_f3, _, log_f3 = rs.run_case(
+    ok_f3, sum_f3, log_f3 = rs.run_case(
         cases["J2"], alu_tag="fault_f3", alu_path=alu_src,
         top_path=top_src, backend_path=f3_be, vsim_exe=vsim_exe, work_root=fault_root,
     )
-    f3_caught = (not ok_f3) and ("unexpected extra WB #7" in log_f3)
-    print(f"FAULT F3_extra_wb_on_out (J2 -> R7):       {'CAUGHT (PASS)' if f3_caught else 'ESCAPED (FAIL)'}")
-    print(f"  first error: {first_error_line(log_f3)}")
+    f3_caught = verify_fault(
+        "F3_extra_wb_on_out (J2 -> R7):", ok_f3, sum_f3, log_f3,
+        "unexpected extra WB #7",
+    )
 
     # ------------------------------------------------------------------
     # Fault 4: PR #8 Finding 4 repro — drop halted to '0' without reset
@@ -215,13 +237,14 @@ def main(argv: list[str] | None = None) -> int:
     f4_top = fault_root / "processor_fault_halt_drop.vhd"
     f4_top.write_text(f4_text, encoding="ascii")
 
-    ok_f4, _, log_f4 = rs.run_case(
+    ok_f4, sum_f4, log_f4 = rs.run_case(
         cases["J2"], alu_tag="fault_f4", alu_path=alu_src,
         top_path=f4_top, vsim_exe=vsim_exe, work_root=fault_root,
     )
-    f4_caught = (not ok_f4) and ("halted dropped to '0' without reset" in log_f4)
-    print(f"FAULT F4_halt_drop_without_reset (J2):     {'CAUGHT (PASS)' if f4_caught else 'ESCAPED (FAIL)'}")
-    print(f"  first error: {first_error_line(log_f4)}")
+    f4_caught = verify_fault(
+        "F4_halt_drop_without_reset (J2):", ok_f4, sum_f4, log_f4,
+        "halted dropped to '0' without reset",
+    )
 
     # ------------------------------------------------------------------
     # Clean rerun verification on unmodified sources

@@ -119,7 +119,7 @@ set _demo_rc [catch {
     file mkdir $work_base
     set work_dir ""
     for {set attempt 0} {$attempt < 32} {incr attempt} {
-        set cand [file join $work_base "run_[pid]_[clock clicks]_$attempt"]
+        set cand [file join $work_base "r_[expr {[clock clicks] & 0xFFFF}]_$attempt"]
         if {![file exists $cand]} {
             file mkdir $cand
             set work_dir $cand

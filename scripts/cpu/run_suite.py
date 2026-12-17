@@ -302,13 +302,38 @@ def run_negative_tests(
     neg_root = run_program.allocate_fresh_run_dir(work_root, "negative")
     results: List[Tuple[str, bool, str]] = []
 
-    def record(name: str, passed_neg: bool, detail: str, kind: str = "NEG") -> None:
+    def record(
+        name: str,
+        passed_neg: bool,
+        detail: str,
+        kind: str = "NEG",
+        *,
+        status: str = "",
+        rc: Optional[int] = None,
+    ) -> None:
         results.append((name, passed_neg, detail))
         if kind == "NEG":
-            tag = "PASS (rejected as expected)" if passed_neg else "FAIL (unexpected pass!)"
+            if passed_neg:
+                tag = "PASS (rejected as expected)"
+            elif status == "LAUNCH_ERROR":
+                tag = "FAIL (LAUNCH/TOOL ERROR!)"
+            elif rc == 0:
+                tag = "FAIL (unexpected pass!)"
+            else:
+                tag = "FAIL (wrong failure reason!)"
         else:
-            tag = "PASS" if passed_neg else "FAIL"
+            if passed_neg:
+                tag = "PASS"
+            elif status == "LAUNCH_ERROR":
+                tag = "FAIL (LAUNCH/TOOL ERROR!)"
+            else:
+                tag = "FAIL"
         print(f"  {kind} {name:<30} {tag} | {detail}")
+
+    def is_clean_reject(rc: int, summary: Dict[str, str], log: str, *required_substrings: str) -> bool:
+        if rc == 0 or summary.get("status") == "LAUNCH_ERROR":
+            return False
+        return all(sub in log for sub in required_substrings)
 
     j1_asm = REPO_ROOT / "verification" / "programs" / "phase2c" / "j1.asm"
     j2_asm = REPO_ROOT / "verification" / "programs" / "phase2c" / "j2.asm"
@@ -316,55 +341,55 @@ def run_negative_tests(
     # 1. Malformed .mem image (truncated + lowercase hex)
     bad_mem = neg_root / "malformed.mem"
     bad_mem.write_text("00000010\n000000ab\n", encoding="ascii")
-    rc, _, log = run_program.run_single_program(
-        bad_mem, run_name="neg_malformed", run_dir=neg_root / "run_malformed",
+    rc, summary, log = run_program.run_single_program(
+        bad_mem, run_name="neg_malformed", run_dir=neg_root / "r_mal",
         alu_source=alu_path, top_source=top_path, vsim_exe=vsim_exe,
     )
-    record("P8_malformed_mem", rc != 0 and "IMAGE ERROR" in log, f"exit={rc}")
+    record("P8_malformed_mem", is_clean_reject(rc, summary, log, "IMAGE ERROR"), f"exit={rc} status={summary.get('status')}", status=summary.get("status", ""), rc=rc)
 
     # 2. Invalid assembly source (unknown mnemonic)
     bad_asm = neg_root / "invalid_prog.asm"
     bad_asm.write_text(".word 16\n.org 16\nFOOBAR R1, R2\nHLT\n", encoding="ascii")
-    rc, _, log = run_program.run_single_program(
-        bad_asm, run_name="neg_bad_asm", run_dir=neg_root / "run_bad_asm",
+    rc, summary, log = run_program.run_single_program(
+        bad_asm, run_name="neg_bad_asm", run_dir=neg_root / "r_asm",
         alu_source=alu_path, top_source=top_path, vsim_exe=vsim_exe,
     )
-    record("P8_invalid_asm", rc != 0 and "Assembler failed" in log, f"exit={rc}")
+    record("P8_invalid_asm", is_clean_reject(rc, summary, log, "Assembler failed"), f"exit={rc} status={summary.get('status')}", status=summary.get("status", ""), rc=rc)
 
     # 3. Wrong expected output on J1
     bad_exp_out = neg_root / "j1_wrong_out.expect"
     bad_exp_out.write_text("CHECK_OUTS\nOUT 00000099\n", encoding="ascii")
-    rc, _, log = run_program.run_single_program(
-        j1_asm, run_name="neg_wrong_out", run_dir=neg_root / "run_wrong_out",
+    rc, summary, log = run_program.run_single_program(
+        j1_asm, run_name="neg_wrong_out", run_dir=neg_root / "r_out",
         alu_source=alu_path, top_source=top_path, expect_file=bad_exp_out, vsim_exe=vsim_exe,
     )
-    record("P8_wrong_expected_out", rc != 0 and "CHECK FAILED" in log, f"exit={rc}")
+    record("P8_wrong_expected_out", is_clean_reject(rc, summary, log, "CHECK FAILED:", "OUT #0"), f"exit={rc} status={summary.get('status')}", status=summary.get("status", ""), rc=rc)
 
     # 4. Missing expected RAM write on J2
     bad_exp_miss = neg_root / "j2_missing_wr.expect"
     bad_exp_miss.write_text("CHECK_MEM_WRS\nMEM_WR 104 0000002A\n", encoding="ascii")
-    rc, _, log = run_program.run_single_program(
-        j2_asm, run_name="neg_miss_wr", run_dir=neg_root / "run_miss_wr",
+    rc, summary, log = run_program.run_single_program(
+        j2_asm, run_name="neg_miss_wr", run_dir=neg_root / "r_mwr",
         alu_source=alu_path, top_source=top_path, expect_file=bad_exp_miss, vsim_exe=vsim_exe,
     )
-    record("P8_missing_write", rc != 0 and "total MEM_WR count mismatch" in log, f"exit={rc}")
+    record("P8_missing_write", is_clean_reject(rc, summary, log, "total MEM_WR count mismatch"), f"exit={rc} status={summary.get('status')}", status=summary.get("status", ""), rc=rc)
 
     # 5. Hidden extra RAM write on J1
     bad_exp_extra = neg_root / "j1_extra_wr.expect"
     bad_exp_extra.write_text("CHECK_MEM_WRS\n", encoding="ascii")
-    rc, _, log = run_program.run_single_program(
-        j1_asm, run_name="neg_extra_wr", run_dir=neg_root / "run_extra_wr",
+    rc, summary, log = run_program.run_single_program(
+        j1_asm, run_name="neg_extra_wr", run_dir=neg_root / "r_xwr",
         alu_source=alu_path, top_source=top_path, expect_file=bad_exp_extra, vsim_exe=vsim_exe,
     )
-    record("P8_hidden_extra_write", rc != 0 and "unexpected extra MEM_WR" in log, f"exit={rc}")
+    record("P8_hidden_extra_write", is_clean_reject(rc, summary, log, "unexpected extra MEM_WR"), f"exit={rc} status={summary.get('status')}", status=summary.get("status", ""), rc=rc)
 
     # 6. Bounded infinite loop (must exit TIMEOUT = 3)
     rc, summary, _ = run_program.run_single_program(
         REPO_ROOT / "verification" / "programs" / "phase2c" / "p8_inf_loop.asm",
-        run_name="neg_inf_loop", run_dir=neg_root / "run_inf_loop",
+        run_name="neg_inf_loop", run_dir=neg_root / "r_inf",
         alu_source=alu_path, top_source=top_path, max_cycles=80, require_halt=True, vsim_exe=vsim_exe,
     )
-    record("P8_infinite_loop_timeout", rc == 3 and summary.get("status") == "TIMEOUT", f"exit={rc} status={summary.get('status')}")
+    record("P8_infinite_loop_timeout", rc == 3 and summary.get("status") == "TIMEOUT", f"exit={rc} status={summary.get('status')}", status=summary.get("status", ""), rc=rc)
 
     # 7. Path containing spaces (positive)
     space_dir = neg_root / "dir with spaces"
@@ -374,18 +399,18 @@ def run_negative_tests(
     space_exp = space_dir / "j2 space.expect"
     space_exp.write_text("CHECK_OUTS\nOUT 00000003\nOUT 0000000C\nOUT 0000000F\nCHECK_MEM_WRS\n", encoding="ascii")
     rc, summary, _ = run_program.run_single_program(
-        space_asm, run_name="path_spaces_j2", run_dir=neg_root / "run_spaces",
+        space_asm, run_name="path_spaces_j2", run_dir=neg_root / "r_spc",
         alu_source=alu_path, top_source=top_path, expect_file=space_exp, vsim_exe=vsim_exe,
     )
-    record("P8_path_with_spaces", rc == 0, f"exit={rc} status={summary.get('status')}", kind="POS")
+    record("P8_path_with_spaces", rc == 0 and summary.get("status") == "PASSED", f"exit={rc} status={summary.get('status')}", kind="POS", status=summary.get("status", ""), rc=rc)
 
     # 8. Missing default rtl/top/processor.vhd fails cleanly with exit code 2 when absent
     if not run_program.DEFAULT_TOP.is_file():
         try:
             run_program.resolve_top_source(None)
-            record("P8_missing_prod_top", False, "unexpectedly succeeded without rtl/top/processor.vhd")
+            record("P8_missing_prod_top", False, "unexpectedly succeeded without rtl/top/processor.vhd", rc=0)
         except FileNotFoundError as exc:
-            record("P8_missing_prod_top", True, str(exc)[:68] + "...")
+            record("P8_missing_prod_top", True, str(exc)[:68] + "...", rc=2)
 
     # 9. Finding 1: --run-dir outside dedicated output root rejected AND existing marker survives!
     ext_tmp = pathlib.Path(tempfile.mkdtemp(prefix="p2c_guard_"))
@@ -397,7 +422,7 @@ def run_negative_tests(
             "--run-dir", str(ext_tmp),
         ])
         survived = ext_marker.is_file() and ext_marker.read_text(encoding="ascii") == "DO_NOT_DELETE\n"
-        record("F1_rundir_outside_root", rc_out == 2 and survived, f"exit={rc_out} marker_intact={survived}")
+        record("F1_rundir_outside_root", rc_out == 2 and survived, f"exit={rc_out} marker_intact={survived}", rc=rc_out)
     finally:
         shutil.rmtree(ext_tmp, ignore_errors=True)
 
@@ -410,10 +435,10 @@ def run_negative_tests(
         str(j2_asm), "--observe", "--top-source", str(top_path),
         "--run-dir", str(run_program.DEDICATED_OUTPUT_ROOT / ".." / "escape_dir"),
     ])
-    record("F1_rundir_root_and_traversal", rc_root == 2 and rc_trav == 2, f"root_exit={rc_root} trav_exit={rc_trav}")
+    record("F1_rundir_root_and_traversal", rc_root == 2 and rc_trav == 2, f"root_exit={rc_root} trav_exit={rc_trav}", rc=min(rc_root, rc_trav))
 
     # 11. Finding 1: existing directory inside output root with marker survives BOTH invalid and valid runs!
-    keep_dir = neg_root / "existing_caller_dir"
+    keep_dir = neg_root / "caller_dir"
     keep_dir.mkdir(parents=True, exist_ok=True)
     keep_marker = keep_dir / "caller_marker.txt"
     keep_marker.write_text("CALLER_FILE\n", encoding="ascii")
@@ -431,6 +456,7 @@ def run_negative_tests(
         "F1_caller_dir_marker_preserved",
         rc_inv == 2 and intact_after_inv and rc_val == 0 and intact_after_val,
         f"inv_exit={rc_inv} val_exit={rc_val} intact={intact_after_inv and intact_after_val}",
+        kind="POS",
     )
 
     # 12. Finding 3: WB sequence negative tests (extra, missing, reordered, overwritten intermediate) + 0-WB positive
@@ -439,11 +465,11 @@ def run_negative_tests(
         "CHECK_WBS\nWB 1 00000007\nWB 2 00000003\nWB 3 00000005\nWB 1 0000000C\nWB 1 00000003\nWB 2 0000000C\n",
         encoding="ascii",
     )
-    rc, _, log = run_program.run_single_program(
-        j2_asm, run_name="neg_wb_extra", run_dir=neg_root / "run_wb_extra",
+    rc, summary, log = run_program.run_single_program(
+        j2_asm, run_name="neg_wb_extra", run_dir=neg_root / "r_wbe",
         alu_source=alu_path, top_source=top_path, expect_file=wb_extra, vsim_exe=vsim_exe,
     )
-    record("F3_wb_extra_rejected", rc != 0 and "unexpected extra WB #6" in log, f"exit={rc}")
+    record("F3_wb_extra_rejected", is_clean_reject(rc, summary, log, "unexpected extra WB #6"), f"exit={rc} status={summary.get('status')}", status=summary.get("status", ""), rc=rc)
 
     wb_miss = neg_root / "j2_wb_miss.expect"
     wb_miss.write_text(
@@ -451,11 +477,11 @@ def run_negative_tests(
         "WB 1 00000003\nWB 2 0000000C\nWB 5 0000000F\nWB 6 00000001\n",
         encoding="ascii",
     )
-    rc, _, log = run_program.run_single_program(
-        j2_asm, run_name="neg_wb_miss", run_dir=neg_root / "run_wb_miss",
+    rc, summary, log = run_program.run_single_program(
+        j2_asm, run_name="neg_wb_miss", run_dir=neg_root / "r_wbm",
         alu_source=alu_path, top_source=top_path, expect_file=wb_miss, vsim_exe=vsim_exe,
     )
-    record("F3_wb_missing_rejected", rc != 0 and "total WB count mismatch" in log, f"exit={rc}")
+    record("F3_wb_missing_rejected", is_clean_reject(rc, summary, log, "total WB count mismatch"), f"exit={rc} status={summary.get('status')}", status=summary.get("status", ""), rc=rc)
 
     wb_reord = neg_root / "j2_wb_reord.expect"
     wb_reord.write_text(
@@ -463,11 +489,11 @@ def run_negative_tests(
         "WB 1 00000003\nWB 2 0000000C\nWB 5 0000000F\n",
         encoding="ascii",
     )
-    rc, _, log = run_program.run_single_program(
-        j2_asm, run_name="neg_wb_reord", run_dir=neg_root / "run_wb_reord",
+    rc, summary, log = run_program.run_single_program(
+        j2_asm, run_name="neg_wb_reord", run_dir=neg_root / "r_wbr",
         alu_source=alu_path, top_source=top_path, expect_file=wb_reord, vsim_exe=vsim_exe,
     )
-    record("F3_wb_reordered_rejected", rc != 0 and "WB #0 mismatch" in log, f"exit={rc}")
+    record("F3_wb_reordered_rejected", is_clean_reject(rc, summary, log, "WB #0 mismatch"), f"exit={rc} status={summary.get('status')}", status=summary.get("status", ""), rc=rc)
 
     wb_overwr = neg_root / "j2_wb_overwr.expect"
     wb_overwr.write_text(
@@ -475,11 +501,11 @@ def run_negative_tests(
         "WB 1 00000003\nWB 2 0000000C\nWB 5 0000000F\nREG 1 00000003\n",
         encoding="ascii",
     )
-    rc, _, log = run_program.run_single_program(
-        j2_asm, run_name="neg_wb_overwr", run_dir=neg_root / "run_wb_overwr",
+    rc, summary, log = run_program.run_single_program(
+        j2_asm, run_name="neg_wb_overwr", run_dir=neg_root / "r_wbo",
         alu_source=alu_path, top_source=top_path, expect_file=wb_overwr, vsim_exe=vsim_exe,
     )
-    record("F3_wb_overwritten_rejected", rc != 0 and "WB #0 mismatch" in log, f"exit={rc}")
+    record("F3_wb_overwritten_rejected", is_clean_reject(rc, summary, log, "WB #0 mismatch"), f"exit={rc} status={summary.get('status')}", status=summary.get("status", ""), rc=rc)
 
     # Positive 0-WB program test (exact length 0)
     zero_wb_asm = neg_root / "zero_wb.asm"
@@ -487,39 +513,39 @@ def run_negative_tests(
     zero_wb_exp = neg_root / "zero_wb.expect"
     zero_wb_exp.write_text("CHECK_WBS\nCHECK_OUTS\nCHECK_MEM_WRS\nCCR 100\n", encoding="ascii")
     rc, summary, _ = run_program.run_single_program(
-        zero_wb_asm, run_name="pos_zero_wb", run_dir=neg_root / "run_zero_wb",
+        zero_wb_asm, run_name="pos_zero_wb", run_dir=neg_root / "r_wb0",
         alu_source=alu_path, top_source=top_path, expect_file=zero_wb_exp, vsim_exe=vsim_exe,
     )
-    record("F3_zero_wb_exact_pass", rc == 0 and summary.get("wb_wr") == "0", f"exit={rc} wb_wr={summary.get('wb_wr')}", kind="POS")
+    record("F3_zero_wb_exact_pass", rc == 0 and summary.get("wb_wr") == "0", f"exit={rc} wb_wr={summary.get('wb_wr')}", kind="POS", status=summary.get("status", ""), rc=rc)
 
     # 13. Finding 4: Incomplete halt quiet window (J2 MAX_CYCLES=22, QUIET_AFTER_HALT=12) MUST FAIL!
     j2_min_exp = neg_root / "j2_min.expect"
     j2_min_exp.write_text("CHECK_OUTS\nOUT 00000003\nOUT 0000000C\nOUT 0000000F\n", encoding="ascii")
-    rc, _, log = run_program.run_single_program(
-        j2_asm, run_name="neg_short_quiet", run_dir=neg_root / "run_short_quiet",
+    rc, summary, log = run_program.run_single_program(
+        j2_asm, run_name="neg_short_quiet", run_dir=neg_root / "r_sqt",
         alu_source=alu_path, top_source=top_path, expect_file=j2_min_exp,
         max_cycles=22, quiet_after_halt=12, require_halt=True, vsim_exe=vsim_exe,
     )
-    record("F4_short_halt_quiet_rejected", rc != 0 and "INCOMPLETE HALT QUIET WINDOW" in log, f"exit={rc}")
+    record("F4_short_halt_quiet_rejected", is_clean_reject(rc, summary, log, "INCOMPLETE HALT QUIET WINDOW"), f"exit={rc} status={summary.get('status')}", status=summary.get("status", ""), rc=rc)
 
     # 14. Finding 4: Required stimulus never fires (J2 + HW_ON_REDIRECT 555) MUST FAIL!
     missing_stim = neg_root / "missing.stim"
     missing_stim.write_text("HW_ON_REDIRECT 555\n", encoding="ascii")
-    rc, _, log = run_program.run_single_program(
-        j2_asm, run_name="neg_unfired_stim", run_dir=neg_root / "run_unfired_stim",
+    rc, summary, log = run_program.run_single_program(
+        j2_asm, run_name="neg_unfired_stim", run_dir=neg_root / "r_ust",
         alu_source=alu_path, top_source=top_path, expect_file=j2_min_exp,
         stim_file=missing_stim, require_stim_fired=True, vsim_exe=vsim_exe,
     )
-    record("F4_unfired_stim_rejected", rc != 0 and "required stimulus never fired" in log and "HW_ON_REDIRECT 555" in log, f"exit={rc}")
+    record("F4_unfired_stim_rejected", is_clean_reject(rc, summary, log, "required stimulus never fired", "HW_ON_REDIRECT 555"), f"exit={rc} status={summary.get('status')}", status=summary.get("status", ""), rc=rc)
 
     # 15. Finding 4: Empty expectation file MUST FAIL in checked mode!
     empty_exp = neg_root / "empty.expect"
     empty_exp.write_text("# comment only\n\n", encoding="ascii")
-    rc, _, log = run_program.run_single_program(
-        j2_asm, run_name="neg_empty_expect", run_dir=neg_root / "run_empty_expect",
+    rc, summary, log = run_program.run_single_program(
+        j2_asm, run_name="neg_empty_expect", run_dir=neg_root / "r_emp",
         alu_source=alu_path, top_source=top_path, expect_file=empty_exp, vsim_exe=vsim_exe,
     )
-    record("F4_empty_expect_rejected", rc != 0 and "zero directives" in log, f"exit={rc}")
+    record("F4_empty_expect_rejected", is_clean_reject(rc, summary, log, "zero directives"), f"exit={rc} status={summary.get('status')}", status=summary.get("status", ""), rc=rc)
 
     # 16. Finding 5: idle.asm + idle.expect MUST FAIL REQ_STOLEN_PORT (fetch_want_s='0' when HLT in ID)!
     idle_asm = neg_root / "idle.asm"
@@ -527,13 +553,15 @@ def run_negative_tests(
     idle_exp = neg_root / "idle.expect"
     idle_exp.write_text("REG 2 0000002A\nREQ_STOLEN_PORT\n", encoding="ascii")
     rc, summary, log = run_program.run_single_program(
-        idle_asm, run_name="neg_idle_stolen_port", run_dir=neg_root / "run_idle_stolen",
+        idle_asm, run_name="neg_idle_stolen_port", run_dir=neg_root / "r_idl",
         alu_source=alu_path, top_source=top_path, expect_file=idle_exp, vsim_exe=vsim_exe,
     )
     record(
         "F5_idle_stolen_port_rejected",
-        rc != 0 and "expected stolen fetch port > 0" in log and summary.get("stolen_port") == "0",
-        f"exit={rc} stolen_port={summary.get('stolen_port')}",
+        is_clean_reject(rc, summary, log, "expected stolen fetch port > 0") and summary.get("stolen_port") == "0",
+        f"exit={rc} status={summary.get('status')} stolen_port={summary.get('stolen_port')}",
+        status=summary.get("status", ""),
+        rc=rc,
     )
 
     # 17. Finding 5: Equivalence checker MUST reject missing/empty traces AND report divergent ISSUE cycle!
@@ -557,6 +585,56 @@ def run_negative_tests(
     )
     eq_ok = (not eq_empty_ok) and (not eq_div_ok) and any("cycle 5" in e for e in eq_div_errs)
     record("F5_equiv_guard_missing_div", eq_ok, f"empty_rejected={not eq_empty_ok} div_rejected={not eq_div_ok}")
+
+    # 18. Nested-path Windows MAX_PATH regression (mirrors staged experiments/system/<variant>/tree with spaces)
+    nested_base = neg_root / "nested exp with spaces" / "rf_sync+early4+dsp_mult" / "tree"
+    j2_full_exp = neg_root / "j2_full_nested.expect"
+    j2_full_exp.write_text(
+        "CHECK_OUTS\nOUT 00000003\nOUT 0000000C\nOUT 0000000F\n"
+        "CHECK_WBS\nWB 1 00000007\nWB 2 00000003\nWB 3 00000005\nWB 1 0000000C\n"
+        "WB 1 00000003\nWB 2 0000000C\nWB 5 0000000F\n",
+        encoding="ascii",
+    )
+    rc_np, sum_np, _ = run_program.run_single_program(
+        j2_asm, run_name="nested_pos_j2_long_prefix", run_dir=nested_base / "p",
+        alu_source=alu_path, top_source=top_path, expect_file=j2_full_exp, vsim_exe=vsim_exe,
+    )
+    alloc_dir = pathlib.Path(sum_np.get("run_dir", "")) if sum_np.get("run_dir") else None
+    marker_ok = False
+    short_ok = False
+    if alloc_dir and alloc_dir.is_dir():
+        short_ok = len(alloc_dir.name) <= 12
+        mk_file = alloc_dir / ".phase2c_owned_run"
+        if mk_file.is_file():
+            marker_ok = "prefix=nested_pos_j2_long_prefix" in mk_file.read_text(encoding="ascii")
+
+    rc_nn, sum_nn, log_nn = run_program.run_single_program(
+        j2_asm, run_name="nested_neg_j2_long_prefix", run_dir=nested_base / "n",
+        alu_source=alu_path, top_source=top_path, expect_file=bad_exp_out, vsim_exe=vsim_exe,
+    )
+    neg_nested_ok = is_clean_reject(rc_nn, sum_nn, log_nn, "CHECK FAILED:", "OUT #0")
+    nested_ok = (rc_np == 0 and sum_np.get("status") == "PASSED" and short_ok and marker_ok and neg_nested_ok)
+    record(
+        "F6_nested_path_regression",
+        nested_ok,
+        f"pos={sum_np.get('status')} neg={sum_nn.get('status')} short={short_ok} marker={marker_ok} len={len(str(alloc_dir)) if alloc_dir else 0}",
+        kind="POS",
+        status=sum_np.get("status", "") if sum_np.get("status") == "LAUNCH_ERROR" else sum_nn.get("status", ""),
+        rc=rc_np,
+    )
+
+    # 19. Launch-error classification check (bad vsim executable must report LAUNCH_ERROR, never FAILED/PASS)
+    rc_le, sum_le, log_le = run_program.run_single_program(
+        j2_asm, run_name="neg_launch_err", run_dir=neg_root / "r_lch",
+        alu_source=alu_path, top_source=top_path, expect_file=j2_min_exp,
+        vsim_exe=str(neg_root / "no_such_vsim_exe"),
+    )
+    record(
+        "F6_launch_error_distinct",
+        rc_le != 0 and sum_le.get("status") == "LAUNCH_ERROR" and "LAUNCH_ERROR:" in log_le,
+        f"exit={rc_le} status={sum_le.get('status')}",
+        kind="POS",
+    )
 
     all_ok = all(ok for _, ok, _ in results)
     return all_ok, results
