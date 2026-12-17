@@ -1,0 +1,194 @@
+"""Simulate and fit variants of the whole static processor.
+
+    python experiments/system/compare.py list
+    python experiments/system/compare.py stage VARIANT
+    python experiments/system/compare.py faults
+    python experiments/system/compare.py sim [VARIANT ...] [--peer REF]
+    python experiments/system/compare.py fit [VARIANT ...] [--seeds 1,2,3]
+
+A variant is the production tree with the edits named in variants.py, for
+example rf_sync+dsp_mult. Each one is staged as a complete copy under
+build/experiments/system/<variant>/tree. The regression and the Quartus build
+then run unchanged inside that copy, so a variant differs from production only
+by its edits.
+
+stage   prints the path of the copy. Use its files for any other test.
+faults  injects the defects in variants.py and checks which test fails first.
+sim     runs the full regression and compares cycle traces with logic.
+        --peer REF adds the program suite of another git ref.
+fit     runs quartus/static/build.py and writes fit.csv.
+
+Only build/ is written. Exit code 0 means every requested run succeeded.
+"""
+import argparse
+import csv
+import difflib
+import io
+import os
+import re
+import shutil
+import statistics
+import subprocess
+import sys
+import tarfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import variants
+
+ROOT = Path(__file__).resolve().parents[2]
+OUT = ROOT / "build" / "experiments" / "system"
+sys.path.insert(0, str(ROOT / "quartus" / "static"))
+import build as quartus_build  # noqa: E402
+
+# Several unlimited runs at once are very slow. Four threads give the result of
+# the default build (logic, seed 1: 614 ALMs). One thread does not (619 ALMs).
+THREADS = ["NUM_PARALLEL_PROCESSORS 4"]
+COPIED = ["rtl", "quartus", "verification", "scripts", "assembler"]
+PEER_PATHS = ["scripts/cpu", "verification/integration/cpu", "verification/programs/phase2c"]
+DEFAULT = ["logic", "dsp_mult", "dsp_rotate", "rf_hint", "rf_mlab_hold", "rf_sync", "fwd_early",
+           "rf_sync+early4", "rf_sync+dsp_mult", "rf_sync+dsp_rotate",
+           "rf_sync+early4+dsp_mult", "rf_sync+early4+dsp_rotate"]
+FIELDS = ["variant", "seed", "alms", "registers", "dsp_blocks", "block_memory_bits", "ram_blocks",
+          "register_file", "latches", "fmax_slow_85c_mhz", "hold_slack_ns", "sources_sha256", "checks"]
+
+
+def stage(name, extra=(), folder=None, peer=None):
+    tree = OUT / (folder or name) / "tree"
+    shutil.rmtree(tree, ignore_errors=True)
+    for part in COPIED:
+        shutil.copytree(ROOT / part, tree / part, ignore=shutil.ignore_patterns("__pycache__"))
+    if peer:
+        archive = subprocess.run(["git", "archive", peer, *PEER_PATHS], cwd=ROOT, check=True,
+                                 stdout=subprocess.PIPE).stdout
+        with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+            tar.extractall(tree)
+    files = [quartus_build.MANIFEST, quartus_build.SIM_MANIFEST, *quartus_build.sources(tree)]
+    before = {f: (tree / f).read_bytes() for f in files}
+    variants.apply(ROOT, tree, variants.edits(name) + list(extra), folder or name)
+    patch = []
+    for file, old in before.items():
+        new = (tree / file).read_bytes()
+        patch += difflib.unified_diff(old.decode().splitlines(True), new.decode().splitlines(True),
+                                      f"a/{file}", f"b/{file}", n=2) if new != old else []
+    (tree.parent / "variant.patch").write_text("".join(patch), newline="\n")
+    return tree
+
+
+def run(command, tree, log):
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+    for name in ("CPU_TOP_OVERRIDE", "CPU_ALU_OVERRIDE"):
+        env.pop(name, None)   # the staged files are the selection
+    with open(tree.parent / log, "w", encoding="utf-8") as out:
+        code = subprocess.run([sys.executable, *command], cwd=tree, env=env, stdout=out,
+                              stderr=subprocess.STDOUT).returncode
+    return code, (tree.parent / log).read_text(encoding="utf-8", errors="replace")
+
+
+def traces(text):
+    """Cycle-stamped events and coverage counts, the part that must not change."""
+    return re.findall(r"Note: (tb_sys_\w+ cycle .*|tb_sys_\w+: halted .*|COVERAGE .*|TRACE .*)", text)
+
+
+def simulate(name, peer):
+    tree = stage(name, peer=peer)
+    command = ["scripts/run_tests.py", "all"]
+    if "dsp_" in name:
+        # tb_ex_alu_series looks inside the production shifter. Run all others.
+        listing = run(["scripts/run_tests.py", "list"], tree, "list.log")[1]
+        names = [line.split()[0] for line in listing.splitlines() if line.startswith("tb_")]
+        command = ["scripts/run_tests.py", "run", *(n for n in names if n != "tb_ex_alu_series")]
+    code, text = run(command, tree, "regression.log")
+    summary = re.search(r"SUMMARY (.* selected)", text)
+    results = [("regression", code == 0, summary[1] if summary else "no summary")]
+    suite = tree / "scripts" / "cpu" / "run_suite.py"
+    if suite.is_file():
+        code, report = run([str(suite), "--suite", "all"], tree, "program_suite.log")
+        results.append(("program suite", code == 0, f"exit {code}"))
+    return name, results, traces(text)
+
+
+def inject(name):
+    variant, extra, test, message = variants.FAULTS[name]
+    tree = stage(variant, extra, folder="fault_" + name)
+    code, text = run(["scripts/run_tests.py", "run", *test.split()], tree, "test.log")
+    first = re.search(r"# \*\* Error: (.*)", text)
+    first = first[1] if first else "no error"
+    if message is None:
+        return name, code == 0, test, "passes as expected" if code == 0 else first
+    # A compile error or a timeout does not count as detection.
+    return name, code == 1 and "FAIL stopped" in text and message in first, test, first
+
+
+def fit(job):
+    name, seed = job
+    folder = OUT / name / f"seed{seed}"
+    result, failed = quartus_build.build(OUT / name / "tree", folder, seed, THREADS)
+    row = {key: result.get(key) for key in FIELDS}
+    return {**row, "variant": name, "seed": seed, "checks": "; ".join(failed) or "OK"}
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Compare variants of the static processor.")
+    parser.add_argument("action", choices=["list", "stage", "faults", "sim", "fit"])
+    parser.add_argument("names", nargs="*", metavar="VARIANT")
+    parser.add_argument("--seeds", default="1")
+    parser.add_argument("--jobs", type=int, default=5)
+    parser.add_argument("--peer", metavar="REF", help="git ref that holds the program suite")
+    args = parser.parse_args()
+    names = args.names or DEFAULT
+
+    if args.action == "list":
+        print(*variants.VARIANTS, sep="\n")
+        return 0
+    if args.action == "stage":
+        for name in names:
+            print(stage(name, peer=args.peer))
+        return 0
+
+    bad = 0
+    with ThreadPoolExecutor(args.jobs) as pool:
+        if args.action == "faults":
+            for name, ok, test, note in pool.map(inject, args.names or variants.FAULTS):
+                print(f"{'ok  ' if ok else 'FAIL'} {name:26} {test:18} {note}", flush=True)
+                bad += not ok
+            return 1 if bad else 0
+
+        if args.action == "sim":
+            names = ["logic"] + [n for n in names if n != "logic"]
+            reference = None
+            for name, results, trace in pool.map(lambda n: simulate(n, args.peer), names):
+                reference = reference or trace
+                results.append(("cycle trace", bool(trace) and trace == reference,
+                                f"{len(trace)} lines, {'same as' if trace == reference else 'DIFFERS from'} logic"))
+                for step, ok, note in results:
+                    print(f"{name:22} {step:14} {'PASS' if ok else 'FAILED'}  {note}", flush=True)
+                    bad += not ok
+            return 1 if bad else 0
+
+        for name in names:
+            stage(name)
+        seeds = [int(s) for s in args.seeds.split(",")]
+        rows = []
+        with open(OUT / "fit.csv", "w", newline="") as out:
+            writer = csv.DictWriter(out, FIELDS)
+            writer.writeheader()
+            print(*FIELDS[:-2], "checks", sep=" | ", flush=True)
+            for row in pool.map(fit, [(n, s) for s in seeds for n in names]):
+                writer.writerow(row)
+                out.flush()
+                rows.append(row)
+                print(*(row[f] for f in FIELDS[:-2]), row["checks"], sep=" | ", flush=True)
+                bad += row["checks"] != "OK"
+    print("\nvariant | ALMs median (min-max) | registers median (min-max)")
+    for name in names:
+        good = [r for r in rows if r["variant"] == name and r["alms"] is not None]
+        if good:
+            cells = [(statistics.median(v), min(v), max(v))
+                     for v in ([r[k] for r in good] for k in ("alms", "registers"))]
+            print(name, *(f"{m:g} ({low}-{high})" for m, low, high in cells), sep=" | ")
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
