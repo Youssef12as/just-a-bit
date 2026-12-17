@@ -26,7 +26,7 @@ Treat DSP as a candidate pending course confirmation. Disclose it. Separately do
 
 Fit CSV columns — sha, tool_build, device, profile, mode, seed, settings, ALMs, registers, DSPs, M10Ks, memory_bits, slack_ns, Fmax_MHz, sof, status, report_path.
 
-## Antigravity statistics
+## Program statistics collected by Claude
 
 Program CSV columns — sha, simulator, profile, mode, program, seed, cycles, retired, conditional, correct, misses, accuracy_pct, CPI, status, trace_path.
 
