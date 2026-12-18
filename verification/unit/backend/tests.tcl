@@ -25,4 +25,18 @@ foreach seed {20261 20262} {
     runner::test tb_be_random_$seed -limit {5 ms} -top tb_be_backend -sources $be_sources \
         -generics [list TEST tb_be_random_$seed SUITE random SEED $seed]
 }
+# Phase 2D: the same benches on the optimized backend (USE_SYNC_RF, USE_DSP_SHIFT).
+runner::test tb_be_directed_opt -limit {5 ms} -top tb_be_backend -sources $be_sources \
+    -generics {TEST tb_be_directed_opt SUITE directed SEED 20260 USE_SYNC_RF true USE_DSP_SHIFT true}
+foreach seed {20261 20262} {
+    runner::test tb_be_random_${seed}_opt -limit {5 ms} -top tb_be_backend -sources $be_sources \
+        -generics [list TEST tb_be_random_${seed}_opt SUITE random SEED $seed USE_SYNC_RF true USE_DSP_SHIFT true]
+}
+# Phase 2D addendum: dsp_only, the asynchronous register file with the DSP shifter.
+runner::test tb_be_directed_dsp -limit {5 ms} -top tb_be_backend -sources $be_sources \
+    -generics {TEST tb_be_directed_dsp SUITE directed SEED 20260 USE_SYNC_RF false USE_DSP_SHIFT true}
+foreach seed {20261 20262} {
+    runner::test tb_be_random_${seed}_dsp -limit {5 ms} -top tb_be_backend -sources $be_sources \
+        -generics [list TEST tb_be_random_${seed}_dsp SUITE random SEED $seed USE_SYNC_RF false USE_DSP_SHIFT true]
+}
 unset be_sources seed

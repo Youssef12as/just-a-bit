@@ -1,0 +1,3 @@
+sha,tool_build,device,profile,mode,seed,settings,ALMs,registers,DSPs,M10Ks,memory_bits,slack_ns,Fmax_MHz,sof,status,report_path
+502753364464f27c5c06f868e84f66337fb63ec9,20.1.1 Build 720 11/11/2020 SJ Lite Edition,5CSEMA5F31C6,dsp_only,static,1,ENABLE_DYNAMIC_PREDICTOR=false USE_SYNC_RF=false USE_DSP_SHIFT=true,560,640,3,16,131072,-15.978,59.02,build/quartus/dsp_only_static/processor.sof,PASS,build/quartus/dsp_only_static/processor.fit.rpt
+502753364464f27c5c06f868e84f66337fb63ec9,20.1.1 Build 720 11/11/2020 SJ Lite Edition,5CSEMA5F31C6,dsp_only,dynamic,1,ENABLE_DYNAMIC_PREDICTOR=true USE_SYNC_RF=false USE_DSP_SHIFT=true,593,667,3,16,131072,-16.379,57.74,build/quartus/dsp_only_dynamic/processor.sof,PASS,build/quartus/dsp_only_dynamic/processor.fit.rpt

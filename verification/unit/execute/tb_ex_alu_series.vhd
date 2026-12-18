@@ -18,6 +18,7 @@ use work.tb_util_pkg.all;
 use work.ex_ref_pkg.all;
 
 entity tb_ex_alu_series is
+  generic (USE_DSP_SHIFT : boolean := false);   -- which shifter (Phase 2D)
 end entity tb_ex_alu_series;
 
 architecture sim of tb_ex_alu_series is
@@ -36,6 +37,7 @@ architecture sim of tb_ex_alu_series is
 begin
 
   dut : entity work.execute_alu
+    generic map (USE_DSP_SHIFT => USE_DSP_SHIFT)
     port map (a_fwd => a_fwd, b_fwd => b_fwd, in_port => in_port, alu_op => alu_op,
               is_inc => is_inc, is_input => is_input, y => y, z => z, n => n, c => c,
               carry_hold => carry_hold);

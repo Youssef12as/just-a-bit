@@ -11,6 +11,11 @@
 #   WAVE_CHECK_ASM   : .asm or .mem program (default: verification/programs/phase2c/j1.asm)
 #   WAVE_CHECK_STIM  : optional .stim file (fails immediately if set but missing)
 #   WAVE_CHECK_MAX   : max active cycles (default: 120)
+#   WAVE_CHECK_PROFILE   : reference (default) | optimized | dsp_only
+#   WAVE_CHECK_PREDICTOR : static (default) | dynamic
+#
+# Also checks wave_predict.do. Its predictor table paths (g_dynamic) must
+# resolve in a dynamic build and are skipped in a static one.
 #
 # Exits 0 only if simulation passes cleanly AND every waveform signal path resolves.
 
@@ -83,6 +88,27 @@ if {[info exists ::env(WAVE_CHECK_MAX)] && $::env(WAVE_CHECK_MAX) ne ""} {
     set max_cycles $::env(WAVE_CHECK_MAX)
 }
 
+# docs/phases/02D/optimization.md
+set profile reference
+if {[info exists ::env(WAVE_CHECK_PROFILE)] && $::env(WAVE_CHECK_PROFILE) ne ""} {
+    set profile $::env(WAVE_CHECK_PROFILE)
+}
+set predictor static
+if {[info exists ::env(WAVE_CHECK_PREDICTOR)] && $::env(WAVE_CHECK_PREDICTOR) ne ""} {
+    set predictor $::env(WAVE_CHECK_PREDICTOR)
+}
+switch -- $profile {
+    reference { set sync_rf false; set dsp_shift false }
+    optimized { set sync_rf true;  set dsp_shift true }
+    dsp_only  { set sync_rf false; set dsp_shift true }
+    default   { fail_and_exit "unknown WAVE_CHECK_PROFILE '$profile'" }
+}
+switch -- $predictor {
+    static  { set dyn false }
+    dynamic { set dyn true }
+    default { fail_and_exit "unknown WAVE_CHECK_PREDICTOR '$predictor'" }
+}
+
 # Fresh unique directory per run under build/phase2c/wave_check (never erases existing dirs or reuses stale markers)
 set work_base [file join $repo_root build phase2c wave_check]
 file mkdir $work_base
@@ -123,23 +149,17 @@ if {$stim_src ne ""} {
 cd $work_dir
 vlib work
 
-set rtl_sources [list \
-    [file join $repo_root rtl common cpu_types_pkg.vhd] \
-    [file join $repo_root rtl common isa_pkg.vhd] \
-    [file join $repo_root rtl decode instruction_fields.vhd] \
-    [file join $repo_root rtl decode control_unit.vhd] \
-    [file join $repo_root rtl decode register_file.vhd] \
-    [file join $repo_root rtl decode decode_operands.vhd] \
-    [file join $repo_root rtl hazards dependency_id.vhd] \
-    [file join $repo_root rtl execute operand_select.vhd] \
-    [file join $repo_root rtl execute execute_alu.vhd] \
-    [file join $repo_root rtl memory effective_address.vhd] \
-    [file join $repo_root rtl memory stack_pointer.vhd] \
-    [file join $repo_root rtl memory unified_ram.vhd] \
-    [file join $repo_root rtl pipeline backend cpu_backend.vhd] \
-    [file join $repo_root rtl fetch frontend cpu_frontend.vhd] \
-    $top_src \
-]
+# quartus/static/sources.txt: the list Quartus compiles.
+set _src_f [open [file join $repo_root quartus static sources.txt] r]
+set rtl_sources {}
+foreach _src [regexp -all -inline {\S+} [read $_src_f]] {
+    switch -- $_src {
+        rtl/execute/execute_alu.vhd { lappend rtl_sources [file join $repo_root rtl execute execute_alu.vhd] }
+        rtl/top/processor.vhd       { lappend rtl_sources $top_src }
+        default { lappend rtl_sources [file join $repo_root {*}[file split $_src]] }
+    }
+}
+close $_src_f
 set tb_sources [list \
     [file join $repo_root verification unit common tb_util_pkg.vhd] \
     [file join $repo_root verification unit common mem_image_pkg.vhd] \
@@ -165,6 +185,9 @@ set gargs [list \
     "-gTRACE_FILE=trace.log" \
     "-gREQUIRE_HALT=true" \
     "-gREQUIRE_STIM_FIRED=true" \
+    "-gENABLE_DYNAMIC_PREDICTOR=$dyn" \
+    "-gUSE_SYNC_RF=$sync_rf" \
+    "-gUSE_DSP_SHIFT=$dsp_shift" \
 ]
 if {$stim_src ne ""} {
     lappend gargs "-gSTIM_FILE=wave.stim"
@@ -199,6 +222,9 @@ close $tfh
 if {[string first "SUMMARY " $trace_txt] < 0 || [string first "halted=true" $trace_txt] < 0} {
     fail_and_exit "trace.log missing clean halted SUMMARY"
 }
+if {[string first "PROFILE dynamic=$dyn sync_rf=$sync_rf dsp_shift=$dsp_shift" $trace_txt] < 0} {
+    fail_and_exit "trace.log does not report the asked build ($profile $predictor)"
+}
 
 # Parse every signal path directly from wave_course.do and wave_debug.do
 proc extract_wave_paths {do_file} {
@@ -218,8 +244,22 @@ proc extract_wave_paths {do_file} {
 set course_do [file join $repo_root scripts cpu wave_course.do]
 set debug_do  [file join $repo_root scripts cpu wave_debug.do]
 
+set predict_do [file join $repo_root scripts cpu wave_predict.do]
+
 set course_paths [extract_wave_paths $course_do]
 set debug_paths  [extract_wave_paths $debug_do]
+set predict_paths {}
+set table_paths 0
+foreach p [extract_wave_paths $predict_do] {
+    if {[string first "/g_dynamic/" $p] >= 0} {
+        incr table_paths
+        if {!$dyn} { continue }
+    }
+    lappend predict_paths $p
+}
+if {$table_paths != 8} {
+    fail_and_exit "wave_predict.do must show the 8 predictor entries, found $table_paths"
+}
 
 puts "WAVE-CHECK: course wave signal count = [llength $course_paths] (expected 16: CLK, Reset, Interrupt, IN.port, OUT.port, PC, SP, Flags, R0-R7)"
 if {[llength $course_paths] != 16} {
@@ -227,7 +267,7 @@ if {[llength $course_paths] != 16} {
 }
 
 set missing 0
-foreach label {course debug} list_var {course_paths debug_paths} {
+foreach label {course debug predict} list_var {course_paths debug_paths predict_paths} {
     foreach sig [set $list_var] {
         set found [find signals $sig]
         set val ""
@@ -245,7 +285,7 @@ if {$missing > 0} {
     fail_and_exit "$missing waveform signal path(s) failed to resolve"
 }
 
-puts "WAVE-CHECK: PASS (clean PASS wave_check + all [llength $course_paths] course + [llength $debug_paths] debug paths resolved at time=$now)"
+puts "WAVE-CHECK: PASS ($profile $predictor: clean PASS wave_check + all [llength $course_paths] course + [llength $debug_paths] debug + [llength $predict_paths] predict paths resolved at time=$now)"
 catch {quit -sim}
 catch {cd $orig_pwd}
 quit -force -code 0

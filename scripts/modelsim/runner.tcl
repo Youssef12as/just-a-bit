@@ -33,6 +33,17 @@ namespace eval runner {
 # Registration API (called from tests.tcl files)
 # ---------------------------------------------------------------------------
 
+# runner::rtl_list: the processor RTL in compile order, from
+# quartus/static/sources.txt, the list Quartus compiles. Benches of the whole
+# processor use it so that simulation and synthesis compile the same files.
+proc runner::rtl_list {} {
+    variable root
+    set f [open [file join $root quartus static sources.txt] r]
+    set files [regexp -all -inline {\S+} [read $f]]
+    close $f
+    return $files
+}
+
 # runner::test NAME -sources {FILE ...} ?-top ENTITY? ?-limit {N UNIT}?
 #              ?-generics {NAME VALUE ...}? ?-setup PROC? ?-image_generic NAME?
 #   -sources        repository-relative VHDL files, compiled in this order

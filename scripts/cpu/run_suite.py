@@ -1,13 +1,30 @@
 #!/usr/bin/env python3
-"""Run the Phase 2C end-to-end processor verification suite and ALU comparisons.
+"""Run the end-to-end processor verification suite (Phase 2C and 2D programs).
 
 Usage (from repository root):
-  python scripts/cpu/run_suite.py [--suite all|shared|extended|p9|negative]
+  python scripts/cpu/run_suite.py [--suite all|shared|extended|p9|p2d|negative]
                                   [--case ID ...]
+                                  [--profile reference|optimized|dsp_only]
+                                  [--predictor static|dynamic|both]
+                                  [--program-csv PATH]
                                   [--alu logic|dsp_mult|dsp_rotate|PATH]
                                   [--compare-alus]
                                   [--top-source PATH]
                                   [--vsim PATH]
+
+Every program runs on cpu_system built with the chosen profile and predictor
+(docs/phases/02D/optimization.md). Besides the committed-state checks of
+tb_cpu_program, each run's branch events (CYC n BP pc= pred= actual= miss=)
+are checked here:
+  * the predictions replay exactly from eight 2-bit counters reset to 01 and
+    trained by the logged outcomes (static: every prediction is 0);
+  * miss = pred xor actual, and the SUMMARY counts agree with the events;
+  * for programs with an ISA reference, the (pc, outcome) sequence equals the
+    reference and the predictions equal isa_ref.branch_events.
+With --predictor both, the static and dynamic runs of each program must also
+have the same committed effects: WB, OUT, RAM writes, pushes, RTI and RET
+completions, branch outcomes and the halt state, in order (cycles ignored).
+--program-csv writes one row per program and predictor.
 
 Exit codes:
   0 = All selected cases (and negative checks / ALU comparisons) passed.
@@ -34,6 +51,14 @@ import run_program  # noqa: E402
 
 REPO_ROOT = run_program.REPO_ROOT
 MANIFEST_PATH = REPO_ROOT / "verification" / "programs" / "phase2c" / "manifest.json"
+MANIFEST_2D_PATH = REPO_ROOT / "verification" / "programs" / "phase2d" / "manifest.json"
+
+BP_RE = re.compile(r"^CYC (\d+) BP pc=([0-9A-F]{3}) pred='([01])' actual='([01])' miss='([01])'")
+COMMIT_TAGS = (" WB ", " OUT ", " MEM_WR ", " FSM_PUSH ", " RESTORE_RTI ", " MEM_RET ", " HALTED ", " BP ")
+PROGRAM_CSV_COLUMNS = (
+    "sha", "simulator", "profile", "mode", "program", "seed", "cycles", "retired", "conditional",
+    "correct", "misses", "accuracy_pct", "CPI", "status", "trace_path",
+)
 
 CANONICAL_EVENT_TAGS = (
     " ISSUE ",
@@ -154,7 +179,11 @@ def run_case(
     vsim_exe: str,
     work_root: pathlib.Path,
     verbose: bool = False,
-) -> Tuple[bool, Dict[str, str], str]:
+    profile: str = "reference",
+    predictor: str = "static",
+) -> Tuple[bool, Dict[str, str], str, Optional[List[Tuple[int, int]]]]:
+    """Run one case. The last item is the ISA reference's branch list, when the
+    case is checked against isa_ref (None otherwise)."""
     cid = validate_manifest_case(case)
     safe_alu_tag = run_program.validate_safe_id(alu_tag, "alu_tag")
     validated_root = run_program.validate_output_dir(work_root)
@@ -178,15 +207,20 @@ def run_case(
 
     # Prepare expectation file (either from manifest or independent isa_ref)
     expect_file = prep_dir / f"{cid}.expect"
+    ref_branches: Optional[List[Tuple[int, int]]] = None
     if case.get("use_isa_ref"):
         tmp_mem = prep_dir / f"{cid}_ref.mem"
         ok_asm, asm_msg = run_program.assemble_to_mem(input_path, tmp_mem)
         if not ok_asm:
-            return False, {"status": "ASM_ERROR"}, asm_msg
-        ref_res = isa_ref.simulate_image(isa_ref.read_mem_image(tmp_mem))
+            return False, {"status": "ASM_ERROR"}, asm_msg, None
+        # ref_hw_after: [[pc_hex, n], ...], where the case's stimulus raises
+        # INTR.IN while the n-th execution of that instruction issues.
+        hw_after = [(int(p, 16), int(k)) for p, k in case.get("ref_hw_after", [])]
+        ref_res = isa_ref.simulate_image(isa_ref.read_mem_image(tmp_mem), hw_after=hw_after)
         if not ref_res.halted:
-            return False, {"status": "REF_ERROR"}, f"ISA reference did not halt on {cid}"
+            return False, {"status": "REF_ERROR"}, f"ISA reference did not halt on {cid}", None
         isa_ref.write_expect_file(ref_res, expect_file)
+        ref_branches = list(ref_res.branches)
     else:
         write_expect_from_manifest(case["expected"], expect_file)
 
@@ -203,8 +237,190 @@ def run_case(
         require_stim_fired=True,
         vsim_exe=vsim_exe,
         verbose=verbose,
+        profile=profile,
+        predictor=predictor,
     )
-    return rc == 0, summary, log
+    return rc == 0, summary, log, ref_branches
+
+
+def extract_bp_events(trace_file: Optional[pathlib.Path]) -> List[Tuple[int, int, int, int]]:
+    """(pc, pred, actual, miss) of every BP line, in order. A warm reset cycle
+    in the trace is returned as (-1, 0, 0, 0) so a replay resets its counters."""
+    if trace_file is None or not trace_file.is_file():
+        return []
+    events: List[Tuple[int, int, int, int]] = []
+    for line in trace_file.read_text(encoding="utf-8", errors="replace").splitlines():
+        m = BP_RE.match(line)
+        if m:
+            events.append((int(m.group(2), 16), int(m.group(3)), int(m.group(4)), int(m.group(5))))
+        elif re.match(r"^CYC \d+ WARM_RST$", line):
+            events.append((-1, 0, 0, 0))
+    return events
+
+
+def check_bp_events(
+    events: List[Tuple[int, int, int, int]],
+    summary: Dict[str, str],
+    dynamic: bool,
+    ref_branches: Optional[List[Tuple[int, int]]],
+) -> List[str]:
+    """Check logged branch events against the predictor model. Returns errors."""
+    errors: List[str] = []
+    table = [1] * 8
+    n_cond = 0
+    n_miss = 0
+    observed: List[Tuple[int, int, int]] = []
+    for pc, pred, actual, miss in events:
+        if pc < 0:
+            table = [1] * 8
+            continue
+        want = (1 if table[pc % 8] >= 2 else 0) if dynamic else 0
+        if pred != want:
+            errors.append(
+                f"BP event #{n_cond} pc={pc:03X}: prediction {pred}, but the counters "
+                f"replayed from the logged outcomes give {want} (entry {pc % 8} = {table[pc % 8]:02b})"
+            )
+            break
+        if miss != (pred ^ actual):
+            errors.append(f"BP event #{n_cond} pc={pc:03X}: miss={miss} but pred={pred} actual={actual}")
+            break
+        if dynamic:
+            e = pc % 8
+            table[e] = min(3, table[e] + 1) if actual else max(0, table[e] - 1)
+        n_cond += 1
+        n_miss += miss
+        observed.append((pc, pred, actual))
+    if errors:
+        return errors
+    for key, val in (("cond", n_cond), ("misses", n_miss), ("correct", n_cond - n_miss)):
+        if summary.get(key) != str(val):
+            errors.append(f"SUMMARY {key}={summary.get(key)} but the trace gives {val}")
+    if ref_branches is not None:
+        expected = isa_ref.branch_events(ref_branches, dynamic)
+        if observed != expected:
+            i = 0
+            while i < min(len(observed), len(expected)) and observed[i] == expected[i]:
+                i += 1
+
+            def fmt(seq: List[Tuple[int, int, int]]) -> str:
+                if i >= len(seq):
+                    return "<none>"
+                return f"pc={seq[i][0]:03X} pred={seq[i][1]} actual={seq[i][2]}"
+
+            errors.append(
+                f"branch events differ from the ISA reference at #{i} (RTL {len(observed)}, "
+                f"reference {len(expected)}): RTL {fmt(observed)}, reference {fmt(expected)}"
+            )
+    return errors
+
+
+def extract_committed_events(trace_file: Optional[pathlib.Path]) -> List[str]:
+    """Committed effects in order, without cycle numbers or fetch-side fields."""
+    if trace_file is None or not trace_file.is_file():
+        return []
+    out: List[str] = []
+    for line in trace_file.read_text(encoding="utf-8", errors="replace").splitlines():
+        if not any(tag in line for tag in COMMIT_TAGS):
+            continue
+        body = re.sub(r"^CYC \d+ ", "", line)
+        if body.startswith("OUT "):
+            body = re.sub(r" idx=\S+| fetch_pc=\S+", "", body)
+        elif body.startswith("BP "):
+            body = re.sub(r" pred=\S+| miss=\S+", "", body)
+        out.append(body)
+    return out
+
+
+def check_commit_equivalence(
+    a_tag: str,
+    b_tag: str,
+    cid: str,
+    a_ev: List[str],
+    b_ev: List[str],
+    a_sum: Dict[str, str],
+    b_sum: Dict[str, str],
+) -> List[str]:
+    """Same committed effects in the same order; never equal when either is empty."""
+    if not a_ev or not b_ev:
+        return [f"{cid}: {b_tag} vs {a_tag}: missing committed events ({len(a_ev)}, {len(b_ev)})"]
+    errors: List[str] = []
+    if a_ev != b_ev:
+        i = 0
+        while i < min(len(a_ev), len(b_ev)) and a_ev[i] == b_ev[i]:
+            i += 1
+        errors.append(
+            f"{cid}: {b_tag} vs {a_tag}: committed effects differ at #{i}\n"
+            f"      {a_tag}: {a_ev[i] if i < len(a_ev) else '<EOF>'}\n"
+            f"      {b_tag}: {b_ev[i] if i < len(b_ev) else '<EOF>'}"
+        )
+    for key in ("halted", "wb_wr", "outs", "mem_wrs", "pushes", "rtis", "rets", "sp", "ccr", "out_port",
+                "retired", "cond", "cond_taken", "uncond_redirs"):
+        if a_sum.get(key) is None or a_sum.get(key) != b_sum.get(key):
+            errors.append(f"{cid}: {b_tag} vs {a_tag}: SUMMARY {key} {b_sum.get(key)} != {a_sum.get(key)}")
+    return errors
+
+
+def git_revision() -> str:
+    """HEAD commit, with +dirty when the tree differs from it (tracked changes,
+    or untracked files under rtl, scripts, verification or quartus)."""
+    import subprocess
+
+    def git(*a: str) -> str:
+        return subprocess.run(["git", *a], cwd=REPO_ROOT, capture_output=True, text=True,
+                              check=True).stdout.strip()
+
+    try:
+        sha = git("rev-parse", "HEAD")
+        dirty = git("status", "--porcelain", "--untracked-files=no")
+        untracked = git("status", "--porcelain", "--", "rtl", "scripts", "verification", "quartus")
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown"
+    return sha + ("+dirty" if dirty or untracked else "")
+
+
+def simulator_version(vsim_exe: str) -> str:
+    import subprocess
+    try:
+        txt = subprocess.run([vsim_exe, "-version"], capture_output=True, text=True, timeout=60).stdout
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+    return " ".join(txt.split()) or "unknown"
+
+
+def program_csv_row(
+    sha: str,
+    simulator: str,
+    profile: str,
+    mode: str,
+    cid: str,
+    ok: bool,
+    summary: Dict[str, str],
+    trace: Optional[pathlib.Path],
+) -> Dict[str, str]:
+    """cycles = halt_cycles (first active edge to the first halted cycle);
+    CPI = cycles / retired; accuracy over conditional branches."""
+    m = re.search(r"seed_(\d+)", cid)
+    row = {k: "" for k in PROGRAM_CSV_COLUMNS}
+    row.update(sha=sha, simulator=simulator, profile=profile, mode=mode, program=cid,
+               seed=m.group(1) if m else "", status="PASS" if ok else "FAIL")
+    if trace is not None:
+        try:
+            row["trace_path"] = trace.resolve().relative_to(REPO_ROOT.resolve()).as_posix()
+        except ValueError:
+            row["trace_path"] = str(trace)
+    try:
+        cycles = int(summary.get("halt_cycles", "-1"))
+        retired = int(summary.get("retired", "0"))
+        cond = int(summary.get("cond", "0"))
+        correct = int(summary.get("correct", "0"))
+        misses = int(summary.get("misses", "0"))
+    except ValueError:
+        return row
+    row.update(cycles=str(cycles) if cycles >= 0 else "", retired=str(retired), conditional=str(cond),
+               correct=str(correct), misses=str(misses),
+               accuracy_pct=f"{100.0 * correct / cond:.1f}" if cond else "N/A",
+               CPI=f"{cycles / retired:.3f}" if cycles > 0 and retired else "N/A")
+    return row
 
 
 def extract_canonical_events(trace_file: Optional[pathlib.Path]) -> List[str]:
@@ -641,19 +857,40 @@ def run_negative_tests(
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="Run Phase 2C end-to-end processor verification suite.")
-    parser.add_argument("--suite", choices=["all", "shared", "extended", "p9", "negative"], default="all")
+    parser = argparse.ArgumentParser(description="Run the end-to-end processor verification suite.")
+    parser.add_argument("--suite", choices=["all", "shared", "extended", "p9", "p2d", "negative"], default="all")
     parser.add_argument("--case", action="append", default=[], help="Specific case ID(s) to run (repeatable)")
+    parser.add_argument("--profile", choices=sorted(run_program.PROFILES), default="reference",
+                        help="build profile (docs/phases/02D/optimization.md); default reference")
+    parser.add_argument("--predictor", choices=["static", "dynamic", "both"], default="static",
+                        help="branch prediction; both also compares committed effects; default static")
+    parser.add_argument("--program-csv", default=None,
+                        help="write one row per program and predictor to this CSV (under build/)")
     parser.add_argument("--alu", default="logic", help="ALU source: logic | dsp_mult | dsp_rotate | <path>")
     parser.add_argument(
         "--compare-alus",
         action="store_true",
-        help="Run identical selected suite on logic, dsp_mult, and dsp_rotate and diff all per-cycle events",
+        help="Run identical selected suite on logic, dsp_mult, and dsp_rotate and diff all per-cycle events "
+             "(reference profile, static prediction only)",
     )
     parser.add_argument("--top-source", default=None, help="Override top VHDL file (default: rtl/top/processor.vhd)")
     parser.add_argument("--vsim", default=None, help="Path to ModelSim vsim executable")
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args(argv)
+
+    if args.compare_alus and (args.profile != "reference" or args.predictor != "static"):
+        print("ERROR: --compare-alus compares the legacy ALU candidates and needs --profile reference "
+              "--predictor static", file=sys.stderr)
+        return 2
+
+    csv_path: Optional[pathlib.Path] = None
+    if args.program_csv:
+        csv_path = pathlib.Path(args.program_csv).resolve()
+        try:
+            csv_path.relative_to((REPO_ROOT / "build").resolve())
+        except ValueError:
+            print(f"ERROR: --program-csv must be under build/: {csv_path}", file=sys.stderr)
+            return 2
 
     try:
         top_path, is_override = run_program.resolve_top_source(args.top_source)
@@ -662,8 +899,13 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
 
-    manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
-    all_cases: List[Dict[str, Any]] = manifest["cases"]
+    all_cases: List[Dict[str, Any]] = []
+    for mpath in (MANIFEST_PATH, MANIFEST_2D_PATH):
+        all_cases.extend(json.loads(mpath.read_text(encoding="utf-8"))["cases"])
+    ids = [c.get("id") for c in all_cases]
+    if len(ids) != len(set(ids)):
+        print("ERROR: duplicate case IDs across manifests", file=sys.stderr)
+        return 2
 
     # Validate every manifest case identifier & source path upfront before creating directories
     try:
@@ -691,42 +933,52 @@ def main(argv: Optional[List[str]] = None) -> int:
         selected = [c for c in all_cases if c["suite"] == args.suite]
         run_neg = False
 
+    # Variants: (tag, alu_path, profile, predictor)
+    variants: List[Tuple[str, pathlib.Path, str, str]] = []
     if args.compare_alus:
-        alu_list = [
-            ("logic", run_program.resolve_alu_source("logic")),
-            ("dsp_mult", run_program.resolve_alu_source("dsp_mult")),
-            ("dsp_rotate", run_program.resolve_alu_source("dsp_rotate")),
-        ]
+        for name in ("logic", "dsp_mult", "dsp_rotate"):
+            variants.append((name, run_program.resolve_alu_source(name), "reference", "static"))
     else:
         alu_p = run_program.resolve_alu_source(args.alu)
         raw_tag = args.alu if args.alu in run_program.ALU_PRESETS else alu_p.stem
         alu_tag = run_program.validate_safe_id(raw_tag, "alu_tag")
-        alu_list = [(alu_tag, alu_p)]
+        preds = ["static", "dynamic"] if args.predictor == "both" else [args.predictor]
+        for pred in preds:
+            tag = f"{args.profile}_{pred}" + ("" if alu_tag == "logic" else f"_{alu_tag}")
+            variants.append((tag, alu_p, args.profile, pred))
 
     work_root = run_program.allocate_fresh_run_dir(
         run_program.DEDICATED_OUTPUT_ROOT / "suite", "session"
     )
+    sha = git_revision()
+    simulator = simulator_version(vsim_exe)
     print(f"TOP SOURCE: {top_path} ({'TEMPORARY OVERRIDE' if is_override else 'PRODUCTION'}) sha256={run_program.sha256_of(top_path)[:12]}")
     print(f"WORK ROOT : {work_root}")
+    print(f"REVISION  : {sha}")
+    print(f"SIMULATOR : {simulator}")
 
     overall_ok = True
     passed_by_alu: Dict[str, Dict[str, bool]] = {}
     events_by_alu: Dict[str, Dict[str, List[str]]] = {}
     summaries_by_alu: Dict[str, Dict[str, Dict[str, str]]] = {}
+    commits_by_tag: Dict[str, Dict[str, List[str]]] = {}
+    csv_rows: List[Dict[str, str]] = []
 
-    for alu_tag, alu_path in alu_list:
+    for alu_tag, alu_path, profile, predictor in variants:
         print("=" * 76)
-        print(f"ALU VARIANT: {alu_tag} -> {alu_path} (sha256={run_program.sha256_of(alu_path)[:12]})")
+        print(f"VARIANT: {alu_tag}  profile={profile} predictor={predictor}  "
+              f"ALU {alu_path.name} (sha256={run_program.sha256_of(alu_path)[:12]})")
         print("=" * 76)
         passed_by_alu[alu_tag] = {}
         events_by_alu[alu_tag] = {}
         summaries_by_alu[alu_tag] = {}
+        commits_by_tag[alu_tag] = {}
 
         passed_cnt = 0
         failed_ids: List[str] = []
         for case in selected:
             cid = case["id"]
-            ok, summary, log = run_case(
+            ok, summary, log, ref_branches = run_case(
                 case,
                 alu_tag=alu_tag,
                 alu_path=alu_path,
@@ -734,25 +986,37 @@ def main(argv: Optional[List[str]] = None) -> int:
                 vsim_exe=vsim_exe,
                 work_root=work_root,
                 verbose=args.verbose,
+                profile=profile,
+                predictor=predictor,
             )
             run_dir_str = summary.get("run_dir", "")
             trace_file = (pathlib.Path(run_dir_str) / "cpu_events.log") if run_dir_str else None
+            bp_errors: List[str] = []
+            if ok:
+                bp_errors = check_bp_events(extract_bp_events(trace_file), summary, predictor == "dynamic",
+                                            ref_branches)
+                ok = not bp_errors
             passed_by_alu[alu_tag][cid] = ok
             events_by_alu[alu_tag][cid] = extract_canonical_events(trace_file)
+            commits_by_tag[alu_tag][cid] = extract_committed_events(trace_file)
             summaries_by_alu[alu_tag][cid] = summary
+            csv_rows.append(program_csv_row(sha, simulator, profile, predictor, cid, ok, summary, trace_file))
             status = "PASS" if ok else "FAIL"
             print(
                 f"  {cid:<20} {status:<4} | cyc={summary.get('cycles','?'):<4} "
                 f"iss={summary.get('issues','?'):<4} wb={summary.get('wb_wr','?'):<4} "
                 f"out={summary.get('outs','?'):<3} wr={summary.get('mem_wrs','?'):<3} "
                 f"stl={summary.get('load_stalls','?'):<3} gap={summary.get('fetch_gaps','?'):<4} "
-                f"sp={summary.get('sp','???')} ccr={summary.get('ccr','???')}"
+                f"sp={summary.get('sp','???')} ccr={summary.get('ccr','???')} "
+                f"cond={summary.get('cond','?')} miss={summary.get('misses','?')}"
             )
             if ok:
                 passed_cnt += 1
             else:
                 overall_ok = False
                 failed_ids.append(cid)
+                for err in bp_errors:
+                    print(f"    DIAG: BRANCH CHECK FAILED: {err}", file=sys.stderr)
                 for line in log.splitlines():
                     if "CHECK FAILED" in line or "IMAGE ERROR" in line or "CPU_RUN_ERR" in line:
                         print(f"    DIAG: {line}", file=sys.stderr)
@@ -782,11 +1046,45 @@ def main(argv: Optional[List[str]] = None) -> int:
                 for err in eq_errors:
                     print(f"  MISMATCH: {err}", file=sys.stderr)
 
+    if args.predictor == "both" and not args.compare_alus and len(selected) > 0:
+        a_tag, b_tag = variants[0][0], variants[1][0]
+        print("=" * 76)
+        print(f"STATIC vs DYNAMIC COMMITTED-EFFECT CHECK ({b_tag} vs {a_tag})")
+        print("=" * 76)
+        n_same = 0
+        for case in selected:
+            cid = case["id"]
+            if not (passed_by_alu[a_tag].get(cid) and passed_by_alu[b_tag].get(cid)):
+                overall_ok = False
+                print(f"  MISMATCH: {cid}: not compared, a run failed", file=sys.stderr)
+                continue
+            errs = check_commit_equivalence(
+                a_tag, b_tag, cid, commits_by_tag[a_tag][cid], commits_by_tag[b_tag][cid],
+                summaries_by_alu[a_tag][cid], summaries_by_alu[b_tag][cid],
+            )
+            if errs:
+                overall_ok = False
+                for err in errs:
+                    print(f"  MISMATCH: {err}", file=sys.stderr)
+            else:
+                n_same += 1
+                print(f"  {cid:<20} same committed effects ({len(commits_by_tag[a_tag][cid])} events)")
+        print(f"COMMIT EQUIVALENCE: {n_same}/{len(selected)} programs identical")
+
+    if csv_path is not None:
+        import csv
+        csv_path.parent.mkdir(parents=True, exist_ok=True)
+        with csv_path.open("w", newline="", encoding="utf-8") as fh:
+            wr = csv.DictWriter(fh, fieldnames=list(PROGRAM_CSV_COLUMNS))
+            wr.writeheader()
+            wr.writerows(csv_rows)
+        print(f"PROGRAM CSV: {csv_path} ({len(csv_rows)} rows)")
+
     if run_neg:
         print("=" * 76)
         print("P8 + PR8 REVIEW NEGATIVE & REGRESSION CHECKS (logic ALU)")
         print("=" * 76)
-        neg_ok, _ = run_negative_tests(alu_list[0][1], top_path, vsim_exe, work_root)
+        neg_ok, _ = run_negative_tests(variants[0][1], top_path, vsim_exe, work_root)
         if not neg_ok:
             overall_ok = False
 

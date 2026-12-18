@@ -11,6 +11,9 @@
 #   set DEMO_ALU    "rtl/execute/execute_alu.vhd"           ;# defaults to production ALU
 #   set DEMO_MAX    200                                     ;# max cycles after reset
 #   set DEMO_DEBUG  0                                       ;# set 1 to also load wave_debug.do
+#   set DEMO_PROFILE   reference                            ;# reference | optimized | dsp_only
+#   set DEMO_PREDICTOR static                               ;# static | dynamic
+#   set DEMO_PREDICT   1                                    ;# load wave_predict.do (default: 1 if dynamic)
 #
 # If DEMO_TOP is unset and rtl/top/processor.vhd is absent, honors env(CPU_TOP_OVERRIDE)
 # if explicitly set; otherwise fails clearly with a missing-source error.
@@ -98,6 +101,27 @@ set _demo_rc [catch {
     } else {
         set _demo_debug $DEMO_DEBUG
     }
+    # docs/phases/02D/optimization.md
+    set _demo_profile reference
+    if {[info exists DEMO_PROFILE] && $DEMO_PROFILE ne ""} { set _demo_profile $DEMO_PROFILE }
+    set _demo_predictor static
+    if {[info exists DEMO_PREDICTOR] && $DEMO_PREDICTOR ne ""} { set _demo_predictor $DEMO_PREDICTOR }
+    switch -- $_demo_profile {
+        reference { set _demo_sync false; set _demo_dsp false }
+        optimized { set _demo_sync true;  set _demo_dsp true }
+        dsp_only  { set _demo_sync false; set _demo_dsp true }
+        default   { error "unknown DEMO_PROFILE '$_demo_profile' (reference, optimized or dsp_only)" }
+    }
+    switch -- $_demo_predictor {
+        static  { set _demo_dyn false }
+        dynamic { set _demo_dyn true }
+        default { error "unknown DEMO_PREDICTOR '$_demo_predictor' (static or dynamic)" }
+    }
+    if {[info exists DEMO_PREDICT] && $DEMO_PREDICT ne ""} {
+        set _demo_predict $DEMO_PREDICT
+    } else {
+        set _demo_predict [expr {$_demo_dyn ? 1 : 0}]
+    }
 
     if {![file isfile $_demo_top]} {
         error "Top source not found: $_demo_top"
@@ -152,23 +176,17 @@ set _demo_rc [catch {
     cd $work_dir
     vlib work
 
-    set rtl_sources [list \
-        [file join $repo_root rtl common cpu_types_pkg.vhd] \
-        [file join $repo_root rtl common isa_pkg.vhd] \
-        [file join $repo_root rtl decode instruction_fields.vhd] \
-        [file join $repo_root rtl decode control_unit.vhd] \
-        [file join $repo_root rtl decode register_file.vhd] \
-        [file join $repo_root rtl decode decode_operands.vhd] \
-        [file join $repo_root rtl hazards dependency_id.vhd] \
-        [file join $repo_root rtl execute operand_select.vhd] \
-        $_demo_alu \
-        [file join $repo_root rtl memory effective_address.vhd] \
-        [file join $repo_root rtl memory stack_pointer.vhd] \
-        [file join $repo_root rtl memory unified_ram.vhd] \
-        [file join $repo_root rtl pipeline backend cpu_backend.vhd] \
-        [file join $repo_root rtl fetch frontend cpu_frontend.vhd] \
-        $_demo_top \
-    ]
+    # quartus/static/sources.txt: the list Quartus compiles.
+    set _src_f [open [file join $repo_root quartus static sources.txt] r]
+    set rtl_sources {}
+    foreach _src [regexp -all -inline {\S+} [read $_src_f]] {
+        switch -- $_src {
+            rtl/execute/execute_alu.vhd { lappend rtl_sources $_demo_alu }
+            rtl/top/processor.vhd       { lappend rtl_sources $_demo_top }
+            default { lappend rtl_sources [file join $repo_root {*}[file split $_src]] }
+        }
+    }
+    close $_src_f
 
     set tb_sources [list \
         [file join $repo_root verification unit common tb_util_pkg.vhd] \
@@ -192,6 +210,9 @@ set _demo_rc [catch {
         "-gTRACE_FILE=demo_trace.log" \
         "-gREQUIRE_HALT=true" \
         "-gREQUIRE_STIM_FIRED=true" \
+        "-gENABLE_DYNAMIC_PREDICTOR=$_demo_dyn" \
+        "-gUSE_SYNC_RF=$_demo_sync" \
+        "-gUSE_DSP_SHIFT=$_demo_dsp" \
     ]
     if {$_demo_stim ne ""} {
         lappend gargs "-gSTIM_FILE=program.stim"
@@ -200,13 +221,16 @@ set _demo_rc [catch {
         lappend gargs "-gEXPECT_FILE=program.expect"
     }
 
-    puts "DEMO_WAVE: loading tb_cpu_program with -voptargs=+acc"
+    puts "DEMO_WAVE: loading tb_cpu_program with -voptargs=+acc, profile $_demo_profile, $_demo_predictor prediction"
     vsim -voptargs=+acc -t ps -onfinish stop {*}$gargs work.tb_cpu_program
 
     if {![batch_mode]} {
         source [file join $repo_root scripts cpu wave_course.do]
         if {$_demo_debug} {
             source [file join $repo_root scripts cpu wave_debug.do]
+        }
+        if {$_demo_predict} {
+            source [file join $repo_root scripts cpu wave_predict.do]
         }
     }
 
@@ -239,7 +263,7 @@ set _demo_rc [catch {
         wave zoom range 40960ns $now
     }
 
-    puts "DEMO_WAVE: PASS (time=$now, work_dir=$work_dir)."
+    puts "DEMO_WAVE: PASS ($_demo_profile $_demo_predictor, time=$now, work_dir=$work_dir)."
 } _demo_err]
 
 # On any error, unload any partial simulation and restore the caller's working directory.

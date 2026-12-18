@@ -7,6 +7,12 @@ Supports:
   - Paths containing spaces.
   - Explicit ALU candidate selection (--alu logic|dsp_mult|dsp_rotate|PATH),
     compiling exactly one execute_alu source and logging its path and SHA-256.
+    These are the legacy 2C candidate files; they work only with USE_DSP_SHIFT
+    false (profile reference).
+  - Phase 2D build selection: --profile reference|optimized|dsp_only sets
+    USE_SYNC_RF and USE_DSP_SHIFT, --predictor static|dynamic sets
+    ENABLE_DYNAMIC_PREDICTOR. The bench reads every generic back from the
+    elaborated units; the run fails unless the trace's PROFILE line matches.
   - Strict default requirement for rtl/top/processor.vhd (fails cleanly with
     exit code 2 if absent unless --top-source PATH is explicitly provided).
   - Checked mode (--expect FILE), observation mode (--observe), timed stimuli
@@ -46,6 +52,32 @@ ALU_PRESETS: Dict[str, pathlib.Path] = {
 }
 
 DEFAULT_TOP = REPO_ROOT / "rtl" / "top" / "processor.vhd"
+# docs/phases/02D/optimization.md. dsp_only is the documented contingency.
+PROFILES: Dict[str, Dict[str, bool]] = {
+    "reference": {"USE_SYNC_RF": False, "USE_DSP_SHIFT": False},
+    "optimized": {"USE_SYNC_RF": True, "USE_DSP_SHIFT": True},
+    "dsp_only": {"USE_SYNC_RF": False, "USE_DSP_SHIFT": True},
+}
+PREDICTORS = ("static", "dynamic")
+
+
+def profile_generics(profile: str, predictor: str) -> Dict[str, bool]:
+    if profile not in PROFILES:
+        raise ValueError(f"unknown profile {profile!r}: use {', '.join(PROFILES)}")
+    if predictor not in PREDICTORS:
+        raise ValueError(f"unknown predictor {predictor!r}: use {', '.join(PREDICTORS)}")
+    return {**PROFILES[profile], "ENABLE_DYNAMIC_PREDICTOR": predictor == "dynamic"}
+
+
+def profile_line(generics: Dict[str, bool]) -> str:
+    """The PROFILE line tb_cpu_program writes for these generics."""
+    b = lambda v: "true" if v else "false"
+    return (f"PROFILE dynamic={b(generics['ENABLE_DYNAMIC_PREDICTOR'])} "
+            f"sync_rf={b(generics['USE_SYNC_RF'])} dsp_shift={b(generics['USE_DSP_SHIFT'])}")
+
+
+# The list Quartus compiles; simulation compiles the same files in this order.
+RTL_LIST = REPO_ROOT / "quartus" / "static" / "sources.txt"
 
 
 def _is_link_or_reparse(p: pathlib.Path) -> bool:
@@ -217,25 +249,17 @@ def build_rtl_sources(
     top_path: pathlib.Path,
     backend_path: Optional[pathlib.Path] = None,
 ) -> List[pathlib.Path]:
-    """Exact compile order from docs/phases/02C/interface.md, with exactly ONE execute_alu."""
-    be_src = backend_path if backend_path is not None else (REPO_ROOT / "rtl" / "pipeline" / "backend" / "cpu_backend.vhd")
-    sources = [
-        REPO_ROOT / "rtl" / "common" / "cpu_types_pkg.vhd",
-        REPO_ROOT / "rtl" / "common" / "isa_pkg.vhd",
-        REPO_ROOT / "rtl" / "decode" / "instruction_fields.vhd",
-        REPO_ROOT / "rtl" / "decode" / "control_unit.vhd",
-        REPO_ROOT / "rtl" / "decode" / "register_file.vhd",
-        REPO_ROOT / "rtl" / "decode" / "decode_operands.vhd",
-        REPO_ROOT / "rtl" / "hazards" / "dependency_id.vhd",
-        REPO_ROOT / "rtl" / "execute" / "operand_select.vhd",
-        alu_path,
-        REPO_ROOT / "rtl" / "memory" / "effective_address.vhd",
-        REPO_ROOT / "rtl" / "memory" / "stack_pointer.vhd",
-        REPO_ROOT / "rtl" / "memory" / "unified_ram.vhd",
-        be_src,
-        REPO_ROOT / "rtl" / "fetch" / "frontend" / "cpu_frontend.vhd",
-        top_path,
-    ]
+    """The compile order of quartus/static/sources.txt (the list Quartus compiles), with
+    the ALU, backend and top replaced by the given files and exactly ONE execute_alu."""
+    replace = {
+        "rtl/execute/execute_alu.vhd": alu_path,
+        "rtl/pipeline/backend/cpu_backend.vhd": backend_path,
+        "rtl/top/processor.vhd": top_path,
+    }
+    sources = []
+    for rel in RTL_LIST.read_text(encoding="ascii").split():
+        given = replace.get(rel)
+        sources.append(given if given is not None else REPO_ROOT / rel)
     # Guard: ensure exactly one ALU file is compiled
     alu_hits = [s for s in sources if "execute_alu" in s.name.lower()]
     if len(alu_hits) != 1:
@@ -288,6 +312,8 @@ def run_single_program(
     vsim_exe: str = "vsim",
     wall_timeout: int = 120,
     verbose: bool = False,
+    profile: str = "reference",
+    predictor: str = "static",
 ) -> Tuple[int, Dict[str, str], str]:
     """Validate inputs, allocate a fresh owned child run dir, assemble/compile/simulate, and return (exit_code, summary, log)."""
     # 0. Validate EVERYTHING before creating or modifying any directory!
@@ -297,6 +323,13 @@ def run_single_program(
     except ValueError as exc:
         return 2, {"status": "USAGE_ERROR"}, f"Invalid run output configuration: {exc}"
 
+    try:
+        generics_2d = profile_generics(profile, predictor)
+    except ValueError as exc:
+        return 2, {"status": "USAGE_ERROR"}, str(exc)
+    if generics_2d["USE_DSP_SHIFT"] and alu_source.resolve() != ALU_PRESETS["logic"].resolve():
+        return 2, {"status": "USAGE_ERROR"}, (
+            f"profile {profile} uses the production DSP shifter; --alu must be logic, not {alu_source}")
     if max_cycles <= 0:
         return 2, {"status": "USAGE_ERROR"}, f"max_cycles must be > 0, got {max_cycles}"
     if quiet_after_halt < 0:
@@ -399,6 +432,7 @@ def run_single_program(
         f"-gSTOP_ON_HALT={'true' if stop_on_halt else 'false'}",
         f"-gREQUIRE_STIM_FIRED={'true' if eff_require_stim else 'false'}",
     ]
+    generics += [f"-g{name}={'true' if value else 'false'}" for name, value in generics_2d.items()]
     if staged_stim:
         generics.append(f"-gSTIM_FILE={staged_stim}")
     if staged_expect:
@@ -448,12 +482,17 @@ def run_single_program(
         "alu_sha256": sha256_of(alu_source)[:12],
         "top": str(top_source),
         "top_sha256": sha256_of(top_source)[:12],
+        "profile": profile,
+        "predictor": predictor,
     }
 
     # Parse SUMMARY line from cpu_events.log if present
     trace_path = actual_run_dir / "cpu_events.log"
+    profile_seen = False
     if trace_path.is_file():
         for line in trace_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            if line.startswith("PROFILE "):
+                profile_seen = line.strip() == profile_line(generics_2d)
             if line.startswith("SUMMARY "):
                 for kv in line[len("SUMMARY "):].split():
                     if "=" in kv:
@@ -464,6 +503,11 @@ def run_single_program(
     tb_result_path = actual_run_dir / "tb_result.txt"
     has_pass_marker = tb_result_path.is_file() and tb_result_path.read_text(encoding="ascii").strip() == f"PASS {run_name}"
 
+    if proc.returncode == 0 and has_pass_marker and not profile_seen:
+        summary["status"] = "FAILED"
+        return 1, summary, full_log + (
+            f"\nCHECK FAILED: the trace has no line '{profile_line(generics_2d)}': "
+            "the requested profile did not reach the DUT")
     if proc.returncode == 0 and has_pass_marker:
         if summary.get("halted") == "false":
             summary["status"] = "TIMEOUT"
@@ -500,6 +544,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--max-cycles", type=int, default=600, help="Maximum active clock cycles (default: 600)")
     parser.add_argument("--quiet-cycles", type=int, default=12, help="Quiet cycles checked after HLT (default: 12)")
     parser.add_argument("--alu", default="logic", help="ALU source: logic | dsp_mult | dsp_rotate | <path>")
+    parser.add_argument("--profile", choices=list(PROFILES), default="reference",
+                        help="build: reference (default), optimized, dsp_only (contingency)")
+    parser.add_argument("--predictor", choices=list(PREDICTORS), default="static",
+                        help="branch prediction: static (default) or dynamic")
     parser.add_argument("--top-source", default=None, help="Override top VHDL file (default: rtl/top/processor.vhd)")
     parser.add_argument("--vsim", default=None, help="Path to ModelSim vsim executable")
     parser.add_argument("--timeout", type=int, default=120, help="Wall-clock timeout in seconds")
@@ -578,6 +626,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     print(f"PROGRAM: {inp}")
     print(f"TOP    : {top_path} ({'TEMPORARY OVERRIDE' if is_override else 'PRODUCTION'}) sha256={sha256_of(top_path)[:12]}")
     print(f"ALU    : {alu_path} sha256={sha256_of(alu_path)[:12]}")
+    print(f"BUILD  : profile={args.profile} predictor={args.predictor}")
 
     rc, summary, log = run_single_program(
         inp,
@@ -594,6 +643,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         vsim_exe=vsim_exe,
         wall_timeout=args.timeout,
         verbose=args.verbose,
+        profile=args.profile,
+        predictor=args.predictor,
     )
 
     status = summary.get("status", "UNKNOWN")
@@ -603,6 +654,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         f"issues={summary.get('issues', '?')} outs={summary.get('outs', '?')} "
         f"mem_wrs={summary.get('mem_wrs', '?')} out_port=0x{summary.get('out_port', '????????')} "
         f"sp=0x{summary.get('sp', '???')} ccr={summary.get('ccr', '???')}"
+    )
+    print(
+        f"STATS  : halt_cycles={summary.get('halt_cycles', '?')} retired={summary.get('retired', '?')} "
+        f"cond={summary.get('cond', '?')} correct={summary.get('correct', '?')} "
+        f"misses={summary.get('misses', '?')} trace={summary.get('run_dir', '?')}/cpu_events.log"
     )
     if rc != 0:
         for line in log.splitlines():

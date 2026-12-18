@@ -1,0 +1,13 @@
+# Expected result of verification/programs/phase2d/sort8.asm (C5 demo).
+# The eight words in ascending signed order, then their sum; the program halts.
+CHECK_OUTS
+OUT FFFFFF85
+OUT FFFFFFFF
+OUT 00000000
+OUT 00000003
+OUT 00000011
+OUT 0000002A
+OUT 00000064
+OUT 00007FFF
+OUT 00008025
+SP FFF
