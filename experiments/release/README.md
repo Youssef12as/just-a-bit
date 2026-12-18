@@ -33,7 +33,7 @@ unmodified instantiation is the reference design.
 |---|---|---|---|
 | `reference` | false | false | Phase 2C design, register file in logic |
 | `optimized` | true | true | release candidate: register file in M10K, shifter in DSP blocks |
-| `dsp_only` | false | true | documented contingency, not run |
+| `dsp_only` | false | true | fallback without register-file duplication: register file in logic, shifter in DSP blocks (qualified in the report, section 10) |
 
 `ENABLE_DYNAMIC_PREDICTOR` adds the 2-bit predictor (`--predictor dynamic`). The static build
 (`--predictor static`) is the one that competes for the area ranking. Each generic can be switched on its own
@@ -102,6 +102,7 @@ wave launcher. In Quartus: `--predictor` in section 7, or set `ENABLE_DYNAMIC_PR
 python quartus/static/build.py --profile optimized --predictor static
 python quartus/static/build.py --profile optimized --predictor dynamic
 python quartus/static/build.py --profile reference --predictor static
+python quartus/static/build.py --profile dsp_only --predictor static
 ```
 
 Each build takes a few minutes and ends with `RESULT OK` only if every check passed: no errors, the exact
@@ -124,6 +125,12 @@ python experiments/release/fits.py
 ```
 
 It writes `build/release/fits.csv`. The copy reported for the tested revision is [fits.csv](fits.csv).
+The two `dsp_only` builds go to their own CSV, so the file above is kept
+([fits_dsp_only.csv](fits_dsp_only.csv)):
+
+```powershell
+python experiments/release/fits.py --builds dsp_only:static,dsp_only:dynamic --csv build/release/fits_dsp_only.csv
+```
 
 The `.sof` configures the processor with an empty program RAM: the design has no RAM initialization file and
 no on-board loader. Programs are loaded in simulation only.
@@ -145,6 +152,14 @@ The reference profile gets a smoke run in both modes, with its own CSV
 
 ```powershell
 python scripts/cpu/run_suite.py --case SORT8 --case D04_hand --profile reference --predictor both --program-csv build/release/programs_reference.csv
+```
+
+The full suite on `dsp_only`, and the row-by-row comparison with the optimized CSV (same program, mode and
+stimulus; committed effects must be identical) ([programs_dsp_only.csv](programs_dsp_only.csv)):
+
+```powershell
+python scripts/cpu/run_suite.py --suite all --profile dsp_only --predictor both --program-csv build/release/programs_dsp_only.csv
+python experiments/release/compare_profiles.py build/release/programs.csv build/release/programs_dsp_only.csv
 ```
 
 The other checks: `python scripts/run_tests.py all` (unit and system benches),

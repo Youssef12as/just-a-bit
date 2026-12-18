@@ -193,9 +193,9 @@ after every edge.
 | Legacy ALU compare | `run_suite.py --suite all --compare-alus`: logic, dsp_mult and dsp_rotate 25/25 each, traces identical | R-S | PASS |
 | Reference smoke | `tb_sys_*` (5 programs plus store hold and warm reset) on R-S, O-S and O-D; branch smoke on R-D; SORT8 and D04_hand on R-S and R-D | R-S, R-D | PASS |
 | C5 clean copy | a copy of the tree without `build/`: assemble, SORT8 with `--expect` (O-D: 847 cycles, 24 misses as in the README), course program with `--observe`, demo wave, wave check, Quartus optimized static (440 ALMs, 379 registers, checks PASS) | O-S, O-D | PASS |
-| C5 from a clone of the commit | to be repeated after the commit | | UNRUN |
+| C5 from a clone of the commit | clone of `5027533`: same commands and outputs as the clean copy; Quartus records revision `5027533` with no uncommitted source (addendum, section 10) | O-S, O-D | PASS |
 | Quartus 16.1.0.196 | not available here | | UNRUN |
-| `dsp_only` | contingency, not activated | | UNRUN |
+| `dsp_only` | qualified in the addendum, section 10 | D-S, D-D | PASS |
 | Peer replay | optional, not available | | UNRUN |
 
 Failures found and fixed during this phase, each with a check that now covers it:
@@ -256,8 +256,7 @@ both modes for all 25 programs.
   simulation, where the bench preloads the RAM.
 - **One seed.** Every fit is seed 1 with default settings. The ranking margin (182 ALMs) is far larger than
   the seed-to-seed spread seen in Phase 2C (a few ALMs).
-- **`dsp_only` not run.** It is a documented contingency; each generic is tested on its own only through the
-  unit benches (`_dsp` ALU benches; synchronous register file bench) and the paired profiles.
+- **`dsp_only`** was not part of the main run; it was qualified afterwards (section 10).
 - **Reference dynamic gets a branch smoke only** (`tb_sys_*_refdyn`, SORT8 and D04_hand in both modes), as the
   reduced matrix allows. The full suite runs on optimized static and optimized dynamic.
 - **Peer replay not run.** Antigravity's independent audit is optional and was not available.
@@ -271,3 +270,100 @@ both modes for all 25 programs.
 ## 9. Reproduction
 
 Commands, expected output and file locations: [experiments/release/README.md](../../experiments/release/README.md).
+
+## 10. Addendum: `dsp_only`, the fallback without register-file duplication
+
+`dsp_only` (`USE_SYNC_RF = false`, `USE_DSP_SHIFT = true`) keeps the register file in logic, one copy, and
+uses the DSP shifter. It was qualified after the main run with the existing generics. No RTL file changed:
+the RTL is `5027533`, as in the fits' `revision` field. Defaults are unchanged (all `false`), and
+`optimized` and `reference` stay selectable. Builds: D-S = dsp_only static, D-D = dsp_only dynamic.
+
+**Fits.** All five builds use the same tool, device and settings: Quartus Prime Lite 20.1.1 Build 720,
+5CSEMA5F31C6, seed 1, default settings, no SDC. Sources: [fits.csv](../../experiments/release/fits.csv) (main
+run) and [fits_dsp_only.csv](../../experiments/release/fits_dsp_only.csv).
+
+| Build | ALMs | Registers | DSP | M10K: program RAM + RF | Fmax (MHz) | Hold slack (ns) | Checks |
+|---|---|---|---|---|---|---|---|
+| reference static | 622 | 651 | 0 | 16 + 0 | 91.65 | 0.137 | PASS |
+| **dsp_only static** | **560** | **640** | 3 | 16 + 0 | 59.02 | 0.171 | PASS |
+| optimized static | 440 | 379 | 3 | 16 + 2 | 59.19 | 0.137 | PASS |
+| dsp_only dynamic | 593 | 667 | 3 | 16 + 0 | 57.74 | 0.171 | PASS |
+| optimized dynamic | 471 | 396 | 3 | 16 + 2 | 58.20 | 0.171 | PASS |
+
+Static ranking (ALMs, then registers):
+
+- dsp_only against reference: -62 ALMs and -11 registers, for 3 DSP blocks. The ALU entity falls from 154.1
+  to 111.9 ALMs. The register file stays in logic: 256 registers in both, 140.0 against 155.7 ALMs after
+  packing.
+- optimized against dsp_only: -120 ALMs and -261 registers, for 2 M10K blocks (the duplicated register file).
+
+Dynamic overhead, kept apart from the ranking: +33 ALMs and +27 registers on dsp_only, +31 and +17 on
+optimized. The predictor table is 16 registers in both.
+
+**Mapping, from the Quartus reports** (`build/quartus/dsp_only_static/`, `optimized_static/`):
+
+- dsp_only: synthesis reports `Info (276007): RAM logic "...register_file:u_rf|regs" is uninferred due to
+  asynchronous read logic`. The register file is 256 registers in logic, one physical copy, with no RAM of
+  its own. The fitter RAM summary lists one RAM only: `unified_ram:u_ram|...ram_rtl_0`, 4096 x 32 simple
+  dual port, 16 M10K blocks, 131072 bits.
+- optimized: the fitter RAM summary adds `register_file:u_rf|...regs_rtl_0` and `regs_rtl_1`, each 8 x 32
+  simple dual port, 2 M10K blocks and 512 bits in total. Both RAMs are inferred from the one `regs` array,
+  which has a single write process (`we`, `waddr`, `wdata`), so the write is shared. The synthesis table of
+  registers packed into RAM places `qa_reg` in `regs_rtl_0` and `qb_reg` in `regs_rtl_1`: one copy per read
+  port.
+- DSP, both profiles: 3 DSP blocks, all `execute_alu:u_alu|Mult0` (two in "Two Independent 18x18" mode, one
+  in "Sum of two 18x18" mode). There are none in the reference build.
+- `build.py` checked every build (all PASS): generic values at `processor` and `cpu_system`, register file
+  with 0 M10K and 256 registers when `USE_SYNC_RF` is false, DSPs only in the ALU, 16 predictor registers
+  only when dynamic, 67 pins, no latch.
+
+**Simulation on dsp_only** (logs in `build/evidence/p2d/dsp_only/`, not in Git):
+
+| Check | Evidence | Result |
+|---|---|---|
+| Program suite | `run_suite.py --suite all --profile dsp_only --predictor both`: 25/25 static, 25/25 dynamic, each against the ISA model and, in dynamic mode, the branch-event model; static and dynamic committed effects identical 25/25; 22/22 negative checks rejected | PASS |
+| Same as optimized | `compare_profiles.py programs.csv programs_dsp_only.csv`: 50/50 pairs with identical committed effects; cycles equal 50/50; branch events with predictions equal 50/50. Against the reference smoke CSV: 4/4 | PASS |
+| Comparer controls | identical copy accepted; changed OUT, RAM write, WB value or branch outcome, a FAIL row, a missing row and a missing trace all rejected: 8/8 | PASS |
+| Register-file ports | `tb_dm_register_file` (the logic register file: both ports, same-edge WB bypass, R0); `tb_be_directed_dsp`, `tb_be_random_2026{1,2}_dsp` (against the backend model: dependent reads, load-use, load/store forwarding, 604 SWAPs in seed 20261, interrupt in a SWAP step, resets) | PASS |
+| Shift carry | `tb_ex_execute_alu_dsp` (counts 0 to 40, including 0, 1, 31, 32 and 33, and large counts, with both incoming C values); P3_shifts in both modes | PASS |
+| Branch recovery | D04_hand, D04_pairs, D05_fetch, D06_wrong_path, D07_* in both modes | PASS |
+| System smoke | `tb_sys_{j1..j5,store_hold}_dsp`, `_dspdyn`, `tb_sys_warm_reset_dsp`: 13/13; each prints the generics read from the elaborated units | PASS |
+| Waves | `check_wave_paths.tcl` with `WAVE_CHECK_PROFILE=dsp_only`, static and dynamic: 16 course + 27 debug + 16 or 24 prediction paths. The 4 warnings are the pre-existing time-0 read warnings of the logic register file | PASS |
+| Quartus 16.1.0.196 | not available here | UNRUN |
+
+No discrepancy was found, so the RTL did not change. One check was wrong at first: the comparer control
+edited `fetch_pc`, a fetch-side field that the comparison drops by design. It was corrected to edit the OUT
+value and now fails as intended.
+
+**Program statistics.** Cycles, live conditional branches, misses and accuracy are identical to optimized
+for every program and mode, so section 7 and [programs.csv](../../experiments/release/programs.csv) apply
+unchanged. The dsp_only rows are in [programs_dsp_only.csv](../../experiments/release/programs_dsp_only.csv).
+Totals: 355 conditional branches; static 169 misses (52.4%), 5595 cycles; dynamic 146 misses (58.9%),
+5528 cycles.
+
+**Area contributor not attacked.** In dsp_only the largest single block is the register file: 140 ALMs and
+256 registers. Quartus does not infer a RAM with an asynchronous read here. A RAM version needs either one
+copy per read port, which is the duplication this policy excludes, or more read cycles, which would add a
+stage or stall cycles. The next blocks are the ALU (112 ALMs, already the DSP variant) and `operand_select`
+(42 ALMs). No change was tried: none was justified against the cost of reverifying the RTL.
+
+**Recommended choice under each policy** (a recommendation only, not a statement of eligibility):
+
+| Register-file policy | Ranked static build | Bonus build |
+|---|---|---|
+| Duplication in M10K allowed | `optimized` static: 440 ALMs, 379 registers | `optimized` dynamic: 471 / 396 |
+| No duplication | `dsp_only` static: 560 ALMs, 640 registers | `dsp_only` dynamic: 593 / 667 |
+| Neither DSP nor RAM register file | `reference` static: 622 / 651 | reference dynamic (smoke only) |
+
+**Commands** (Windows PowerShell, tools on the path as in the release README):
+
+```powershell
+python scripts/run_tests.py run "tb_be_*_dsp" "tb_sys_*_dsp" "tb_sys_*_dspdyn" tb_dm_register_file tb_ex_execute_alu_dsp tb_ex_alu_series_dsp
+python scripts/cpu/run_suite.py --suite all --profile dsp_only --predictor both --program-csv build/release/programs_dsp_only.csv
+python experiments/release/compare_profiles.py build/release/programs.csv build/release/programs_dsp_only.csv
+$env:WAVE_CHECK_PROFILE = "dsp_only"; $env:WAVE_CHECK_PREDICTOR = "static"; vsim -c -do "do scripts/cpu/check_wave_paths.tcl"
+python experiments/release/fits.py --builds dsp_only:static,dsp_only:dynamic --csv build/release/fits_dsp_only.csv
+```
+
+A single build: `python quartus/static/build.py --profile dsp_only --predictor static`. In a Quartus project:
+`set_parameter -name USE_SYNC_RF false` and `set_parameter -name USE_DSP_SHIFT true`.

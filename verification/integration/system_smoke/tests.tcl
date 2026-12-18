@@ -35,11 +35,14 @@ foreach {test program resets} {
 
 # Phase 2D profiles (docs/phases/02D/optimization.md). The suffix names the
 # build: _opt optimized static, _optdyn optimized dynamic, _refdyn reference
-# dynamic. Reference static is the set above, with default generics.
+# dynamic, _dsp dsp_only static, _dspdyn dsp_only dynamic. Reference static is
+# the set above, with default generics.
 foreach {suffix sync dsp dyn programs} {
     _opt    true  true  false {j1 j2 j3 j4 j5 store_hold}
     _optdyn true  true  true  {j1 j2 j3 j4 j5 store_hold}
     _refdyn false false true  {j1 j3 j4}
+    _dsp    false true  false {j1 j2 j3 j4 j5 store_hold}
+    _dspdyn false true  true  {j1 j2 j3 j4 j5 store_hold}
 } {
     foreach program $programs {
         set test tb_sys_$program$suffix
@@ -53,4 +56,8 @@ runner::test tb_sys_warm_reset_opt -limit {1 ms} -top tb_sys_smoke -sources $sys
     -setup [list sys_smoke::assemble store_hold] \
     -generics [list TEST tb_sys_warm_reset_opt PROGRAM store_hold RESET_SWEEP true \
                    USE_SYNC_RF true USE_DSP_SHIFT true ENABLE_DYNAMIC_PREDICTOR false]
+runner::test tb_sys_warm_reset_dsp -limit {1 ms} -top tb_sys_smoke -sources $sys_sources \
+    -setup [list sys_smoke::assemble store_hold] \
+    -generics [list TEST tb_sys_warm_reset_dsp PROGRAM store_hold RESET_SWEEP true \
+                   USE_SYNC_RF false USE_DSP_SHIFT true ENABLE_DYNAMIC_PREDICTOR false]
 unset sys_sources test program resets suffix sync dsp dyn programs
