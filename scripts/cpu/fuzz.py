@@ -284,7 +284,8 @@ class Gen:
         self.feat("loop")
         if r.chance(50):
             self.feat("loop_backward_jn")
-            return [f"LDM R6, {-n}", f"{top}:"] + body + ["INC R6", f"JN {top}"]
+            # LDM zero-extends: form the negative count with IADD.
+            return ["LDM R6, 0", f"IADD R6, R6, {-n}", f"{top}:"] + body + ["INC R6", f"JN {top}"]
         self.feat("loop_exit_jz")
         return [f"LDM R6, {n}", f"{top}:"] + body + ["IADD R6, R6, -1", f"JZ {end}", f"JMP {top}", f"{end}:"]
 

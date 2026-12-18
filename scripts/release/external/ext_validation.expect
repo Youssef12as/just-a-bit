@@ -1,0 +1,30 @@
+# Expected results of ext_validation.asm, derived by hand from the source
+# (not from any simulator or model).
+#
+# gcd(18, 48) by subtraction: (18,48) (18,30) (18,12) (6,12) (6,6) -> 6.
+# Fibonacci, ten steps from (0,1): R3 = 55 = 0x37, R4 = 89 = 0x59.
+# Table 0x11 + 0x22 + 0x33 + 0x44 = 0xAA, stored at 0x104 (R1 ends at 0x104).
+# 0xAA << 4 = 0xAA0, >> 2 = 0x2A8; ~0x59 = 0xFFFFFFA6; AND = 0x2A0; SWAP.
+# isr1 prints 0x123 and clears C; RTI restores C = 1, so JC part2 is taken,
+# and a taken JC clears C. The hardware ISR stores 0xACE at 0x120, restores R1
+# and RTI restores the flags (C, N, Z) = 000. The stack is balanced.
+CHECK_OUTS
+OUT 00000006
+OUT 00000037
+OUT 000000AA
+OUT 000002A0
+OUT 000002A8
+OUT 00000123
+OUT 00000123
+OUT 00000ACE
+REG 0 000000AA
+REG 1 00000104
+REG 2 000002A0
+REG 3 00000077
+REG 4 00000ACE
+REG 5 00000123
+REG 6 000002A8
+REG 7 00000030
+SP FFF
+CCR 000
+FINAL_MEM 120 00000ACE

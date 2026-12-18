@@ -1,0 +1,8 @@
+# SHA-256 of the five original TA test-case sources, CRLF read as LF.
+# The sources themselves are course material and are not kept in Git;
+# a package run is VERIFIED only when its source has this hash.
+fc6d18c79983008d30c219172b177cabfbfd8e3e47394977cc81e6e2f0897000  OneOperand.asm
+1d44007be13e5d07a2a64b3512005c25c4384636a9fb315fb6ccc1444b5a5294  TwoOperand.asm
+38383055bc6bf16edf43c5a0a60102ec879c884280b179686dce182eebe2544d  Memory.asm
+80aefee07ae1fd6af3862053b54c8f5b50f797b6c90459c039ed5e6c67c9d60d  Branch.asm
+61970339b95934dbbd504a2c1947ab9791bc4c1063a87646b26ffd793390646c  BranchPrediction.asm

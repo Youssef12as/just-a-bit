@@ -1,0 +1,3 @@
+# IN stream, hex, in program order (TA: "add 6 in R1", "add 20 in R2")
+IN_SEQ 00000006
+IN_SEQ 00000020

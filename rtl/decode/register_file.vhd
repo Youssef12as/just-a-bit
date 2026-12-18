@@ -16,8 +16,19 @@
 --   block RAM: one copy per read port, both written with the same write.
 --   qa and qb are constant zero.
 --
--- No bulk reset is present per Phase 2A assumption A08; integration holds
--- we = '0' during reset.
+-- Reset (synchronous, rst = '1' at a rising edge): every register reads 0
+-- afterwards, at power-up and on every later reset alike. The TA test cases
+-- read registers before writing them and expect 0 (TwoOperand: "R7 = 0 after
+-- reset"); the handout asks to reset all components. This replaces Phase 2A
+-- assumption A08 (no register reset).
+--   SYNC_READ = false: the eight registers are flip-flops with a synchronous
+--     clear.
+--   SYNC_READ = true: the array stays block RAM and is not cleared. An 8-bit
+--     valid mask is cleared by reset and set by each write; va and vb are
+--     valid(ra) and valid(rb) before the edge. The caller replaces the array
+--     read of an invalid register by 0 (cpu_backend), unless the WB write of
+--     that same edge or a younger producer supplies the value.
+--   In both builds the caller holds we = '0' during reset.
 --
 -- Interface contract: docs/interfaces/component_interfaces.md
 -- Design decisions:   docs/decisions/architecture_updates.md (A08),
@@ -37,6 +48,7 @@ entity register_file is
   );
   port (
     clk    : in  std_logic;
+    rst    : in  std_logic := '0';
     we     : in  std_logic;
     waddr  : in  reg_idx_t;
     wdata  : in  word_t;
@@ -45,24 +57,40 @@ entity register_file is
     qa     : out word_t;
     qb     : out word_t;
     qa_reg : out word_t;
-    qb_reg : out word_t
+    qb_reg : out word_t;
+    va     : out std_logic;   -- SYNC_READ: valid(ra); '1' otherwise
+    vb     : out std_logic    -- SYNC_READ: valid(rb); '1' otherwise
   );
 end entity register_file;
 
 architecture rtl of register_file is
-  type reg_array_t is array (0 to NUM_REGS-1) of word_t;
-  signal regs : reg_array_t;
-begin
-  write_proc : process (clk)
-  begin
-    if rising_edge(clk) then
-      if we = '1' then
-        regs(to_integer(unsigned(waddr))) <= wdata;
-      end if;
-    end if;
-  end process write_proc;
+  signal regs : reg_file_t;
 
+  -- v(idx) as a mux of comparisons: an undefined idx (before the first reset
+  -- in simulation) gives '0' without a to_integer warning.
+  function pick(v : std_logic_vector(NUM_REGS-1 downto 0); idx : reg_idx_t) return std_logic is
+  begin
+    for i in 0 to NUM_REGS-1 loop
+      if idx = std_logic_vector(to_unsigned(i, REG_IDX_WIDTH)) then
+        return v(i);
+      end if;
+    end loop;
+    return '0';
+  end function;
+begin
   g_async : if not SYNC_READ generate
+    -- Flip-flop bank with synchronous clear.
+    write_proc : process (clk)
+    begin
+      if rising_edge(clk) then
+        if rst = '1' then
+          regs <= (others => (others => '0'));
+        elsif we = '1' then
+          regs(to_integer(unsigned(waddr))) <= wdata;
+        end if;
+      end if;
+    end process write_proc;
+
     -- Independent combinational reads with same-cycle write-through bypass.
     qa <= wdata when (we = '1' and waddr = ra) else
           regs(to_integer(unsigned(ra)));
@@ -72,9 +100,38 @@ begin
 
     qa_reg <= (others => '0');
     qb_reg <= (others => '0');
+    va     <= '1';
+    vb     <= '1';
   end generate g_async;
 
   g_sync : if SYNC_READ generate
+    signal valid : std_logic_vector(NUM_REGS-1 downto 0);
+  begin
+    -- The array: one write port, no reset, so that it maps to block RAM.
+    write_proc : process (clk)
+    begin
+      if rising_edge(clk) then
+        if we = '1' then
+          regs(to_integer(unsigned(waddr))) <= wdata;
+        end if;
+      end if;
+    end process write_proc;
+
+    -- Valid mask: cleared by reset, set by a write.
+    valid_proc : process (clk)
+    begin
+      if rising_edge(clk) then
+        if rst = '1' then
+          valid <= (others => '0');
+        elsif we = '1' then
+          valid(to_integer(unsigned(waddr))) <= '1';
+        end if;
+      end if;
+    end process valid_proc;
+
+    va <= pick(valid, ra);
+    vb <= pick(valid, rb);
+
     -- Registered reads of the array only, no reset and no enable.
     read_proc : process (clk)
     begin

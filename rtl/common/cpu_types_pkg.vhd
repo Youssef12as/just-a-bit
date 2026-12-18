@@ -43,4 +43,8 @@ package cpu_types_pkg is
   subtype bp_counter_t is std_logic_vector(1 downto 0);
   type bp_table_t is array (0 to 7) of bp_counter_t;
 
+  -- Register file storage (rtl/decode/register_file.vhd), R0..R7. Declared
+  -- here so benches can read the whole bank.
+  type reg_file_t is array (0 to NUM_REGS-1) of word_t;
+
 end package cpu_types_pkg;

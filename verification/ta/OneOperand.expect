@@ -1,0 +1,38 @@
+# OneOperand.asm (TA case), hex assembly, starts at M[0] = 200.
+# Derived by hand from the TA comments and the handout ISA. All registers are
+# 0 after reset (handout: "Always reset all components"; TA cases read
+# registers before writing them). CCR bits are written C N Z.
+CHECK_OUTS
+OUT 0000000F
+OUT FFFFFFEA
+CHECK_WBS
+WB 1 FFFFFFFF
+WB 1 00000000
+WB 1 0000000E
+WB 2 00000010
+WB 2 FFFFFFEF
+WB 1 0000000F
+WB 3 00000005
+WB 2 FFFFFFEA
+CHECK_MEM_WRS
+CHECK_FLAGS
+# 200 NOT R1: FFFFFFFF, Z=0 N=1, C kept (0)
+FLAGS 200 010
+# 202 INC R1: 00000000, Z=1 N=0 C=1
+FLAGS 202 101
+# 205 NOT R2: FFFFFFEF, Z=0 N=1, C kept (1)
+FLAGS 205 110
+# 206 INC R1: 0000000F, Z=0 N=0 C=0
+FLAGS 206 000
+# 207 SETC: C=1, Z and N kept
+FLAGS 207 100
+# 20A SUB R2,R2,R3: FFFFFFEF - 5 = FFFFFFEA, N=1, C=1 (no borrow, A03)
+FLAGS 20A 110
+REG 1 0000000F
+REG 2 FFFFFFEA
+REG 3 00000005
+SP FFF
+CCR 110
+PUSHES 0
+RTIS 0
+RETS 0

@@ -106,19 +106,18 @@ architecture sim of tb_sys_smoke is
     elsif PROGRAM = "j5" then
       return (0 => x"0000002A", 1 => x"0000002B", 2 => x"00000100", others => U);
     else
-      return (1 => x"EDCBA987", 2 => x"FFFFB100", 3 => x"12345678", 4 => x"EDCBA987",
-              5 => x"FFFFB101", 6 => IN_VALUE, others => U);
+      -- LDM zero-extends: R2 = 0000B100 (upper bits still nonzero).
+      return (1 => x"EDCBA987", 2 => x"0000B100", 3 => x"12345678", 4 => x"EDCBA987",
+              5 => x"0000B101", 6 => IN_VALUE, others => U);
     end if;
   end function;
 
   -- C N Z. J1: the IADD wraps to zero, JZ consumes Z. J4: JC consumes C.
-  -- store_hold: NOT leaves N, the last INC keeps the result negative.
+  -- store_hold: the last INC (0000B100 + 1) leaves C, N and Z clear.
   function expected_flags return std_logic_vector is
   begin
     if PROGRAM = "j1" then
       return "100";
-    elsif PROGRAM = "store_hold" then
-      return "010";
     end if;
     return "000";
   end function;

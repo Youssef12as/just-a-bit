@@ -1,7 +1,9 @@
 # wave_course.do — Clean course-spec ModelSim waveform for CMPS 301 processor.
 #
 # Adds ONLY the required signals (docs/phases/02C/antigravity.md A4, interface.md):
-#   R0-R7 (actual register_file storage, hex), PC (fetch_pc_r, hex), SP (hex),
+#   R0-R7 (hex: the values an instruction reads, from the testbench's
+#   read-only regs_view: the register file storage, with 0 for a register not
+#   written since reset in the block-RAM register file), PC (fetch_pc_r, hex), SP (hex),
 #   Flags (C,N,Z bits 2,1,0, binary), CLK, Reset, Interrupt, IN.port (hex),
 #   OUT.port (held registered OUT, hex).
 #
@@ -25,16 +27,16 @@ add wave -noupdate -radix hexadecimal -label {PC (fetch_pc_r)} /tb_cpu_program/d
 add wave -noupdate -radix hexadecimal -label SP                /tb_cpu_program/dut/sp_addr
 add wave -noupdate -radix binary      -label {Flags (C,N,Z)}   /tb_cpu_program/dut/cpu_backend_i/ccr
 
-# General-purpose register file (actual storage in register_file.vhd; R0 is writable)
+# General-purpose registers as read by instructions (R0 is writable; all are 0 after reset)
 add wave -noupdate -divider {Registers R0-R7}
-add wave -noupdate -radix hexadecimal -label R0 {/tb_cpu_program/dut/cpu_backend_i/u_rf/regs(0)}
-add wave -noupdate -radix hexadecimal -label R1 {/tb_cpu_program/dut/cpu_backend_i/u_rf/regs(1)}
-add wave -noupdate -radix hexadecimal -label R2 {/tb_cpu_program/dut/cpu_backend_i/u_rf/regs(2)}
-add wave -noupdate -radix hexadecimal -label R3 {/tb_cpu_program/dut/cpu_backend_i/u_rf/regs(3)}
-add wave -noupdate -radix hexadecimal -label R4 {/tb_cpu_program/dut/cpu_backend_i/u_rf/regs(4)}
-add wave -noupdate -radix hexadecimal -label R5 {/tb_cpu_program/dut/cpu_backend_i/u_rf/regs(5)}
-add wave -noupdate -radix hexadecimal -label R6 {/tb_cpu_program/dut/cpu_backend_i/u_rf/regs(6)}
-add wave -noupdate -radix hexadecimal -label R7 {/tb_cpu_program/dut/cpu_backend_i/u_rf/regs(7)}
+add wave -noupdate -radix hexadecimal -label R0 {/tb_cpu_program/regs_view(0)}
+add wave -noupdate -radix hexadecimal -label R1 {/tb_cpu_program/regs_view(1)}
+add wave -noupdate -radix hexadecimal -label R2 {/tb_cpu_program/regs_view(2)}
+add wave -noupdate -radix hexadecimal -label R3 {/tb_cpu_program/regs_view(3)}
+add wave -noupdate -radix hexadecimal -label R4 {/tb_cpu_program/regs_view(4)}
+add wave -noupdate -radix hexadecimal -label R5 {/tb_cpu_program/regs_view(5)}
+add wave -noupdate -radix hexadecimal -label R6 {/tb_cpu_program/regs_view(6)}
+add wave -noupdate -radix hexadecimal -label R7 {/tb_cpu_program/regs_view(7)}
 
 TreeUpdate [SetDefaultTree]
 configure wave -namecolwidth 190

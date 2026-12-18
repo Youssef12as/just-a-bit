@@ -1,0 +1,3 @@
+# IN stream, hex, in program order (TA: "add E on the in port", "add 10 on the in port")
+IN_SEQ 0000000E
+IN_SEQ 00000010

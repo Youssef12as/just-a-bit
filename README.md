@@ -28,6 +28,13 @@ Use the course handout `Architecture_Project_F26.pdf` alongside these notes. The
 | `assembler/`, `scripts/`, `quartus/` | Assembler, shared launch scripts, and versioned FPGA project settings |
 | `experiments/` | Source for standalone ALM comparisons |
 
+## Submission packages
+
+`CPU-Optimized.zip` and `CPU-DSP-Only.zip` are built and validated from one revision by the scripts in
+[scripts/release/](scripts/release/README.md). The release report is
+[docs/reports/011-release.md](docs/reports/011-release.md). The ZIP files are build outputs and are not
+kept in Git.
+
 ## First implementation milestone
 
 Confirm the shared interfaces and cycle timing, then connect enough of the datapath to run `IN R1 → ADD R2, R1, R1 → OUT R2 → HLT`. With input 5, the expected output is 10. The initial version can space the instructions with NOPs, then use the consecutive sequence to exercise forwarding.

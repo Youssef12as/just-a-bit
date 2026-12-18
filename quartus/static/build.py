@@ -163,14 +163,17 @@ def table(report, title):
     return [[cell.strip() for cell in row.strip("; ").split(";")] for row in rows]
 
 
-def read_results(out, files, started, params=None):
-    """Figures from the reports, and the list of failed checks."""
-    summary = (out / f"{TOP}.fit.summary").read_text()
-    fit = (out / f"{TOP}.fit.rpt").read_text(errors="replace")
-    synthesis = (out / f"{TOP}.map.rpt").read_text(errors="replace")
-    timing = (out / f"{TOP}.sta.rpt").read_text(errors="replace")
-    log = (out / "flow.log").read_text(errors="replace")
-    sof = out / f"{TOP}.sof"
+def read_results(out, files, started, params=None, revision=TOP, log=None):
+    """Figures from the reports, and the list of failed checks.
+
+    out holds the reports of the revision (default: the project of this
+    script); log is the compile output (default: out/flow.log)."""
+    summary = (out / f"{revision}.fit.summary").read_text()
+    fit = (out / f"{revision}.fit.rpt").read_text(errors="replace")
+    synthesis = (out / f"{revision}.map.rpt").read_text(errors="replace")
+    timing = (out / f"{revision}.sta.rpt").read_text(errors="replace")
+    log = Path(log or out / "flow.log").read_text(errors="replace")
+    sof = out / f"{revision}.sof"
 
     def figure(label):
         return int(re.search(re.escape(label) + r" : ([\d,]+)", summary)[1].replace(",", ""))

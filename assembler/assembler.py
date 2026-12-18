@@ -3,6 +3,13 @@
 Encodes all 29 instructions defined in docs/architecture/01_isa_and_control_unit.md
 and emits a 4096-line plain-ASCII .mem simulation image (8 uppercase hex digits per
 32-bit word, address 0 on line 1, unused locations padded with 00000000).
+
+Two number modes:
+  decimal (default, unchanged): 42 and -5 are decimal, 0x2A is hexadecimal.
+  hex (--hex, the TA test-case format): every number is hexadecimal, with or
+      without 0x, digit-only values included (.ORG 200 is word 0x200, LDM R1,10
+      loads 0x10). A line holding only a number is a data word (".ORG 0" then
+      "200" puts 0x200 in M[0]). A label may not be spelled as a hex number.
 """
 
 from __future__ import annotations
@@ -31,6 +38,8 @@ DIRECTIVE_NAMES = frozenset({".ORG", ".WORD"})
 
 _IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _INT_RE = re.compile(r"^([+-]?)(?:(0[xX])([0-9a-fA-F]+)|([0-9]+))$")
+_HEX_INT_RE = re.compile(r"^([+-]?)(?:0[xX])?([0-9a-fA-F]+)$")
+RADIXES = ("dec", "hex")
 _MEM_OPERAND_RE = re.compile(r"^([^\s()]+)\s*\(\s*([^\s()]+)\s*\)$")
 
 
@@ -127,8 +136,19 @@ def _strip_comment(line: str) -> str:
     return line[:cut].strip()
 
 
-def _try_parse_int(token: str) -> Optional[int]:
-    """Parse a decimal or explicit 0x-prefixed hex integer literal, or return None."""
+def _try_parse_int(token: str, radix: str = "dec") -> Optional[int]:
+    """Parse an integer literal, or return None.
+
+    radix "dec": decimal digits, or hexadecimal with an explicit 0x prefix.
+    radix "hex": hexadecimal digits with an optional 0x prefix.
+    """
+    if radix == "hex":
+        hmatch = _HEX_INT_RE.match(token.strip())
+        if not hmatch:
+            return None
+        sign_str, hex_digits = hmatch.groups()
+        magnitude = int(hex_digits, 16)
+        return -magnitude if sign_str == "-" else magnitude
     match = _INT_RE.match(token.strip())
     if not match:
         return None
@@ -148,7 +168,7 @@ def _parse_register(token: str, line_no: int) -> int:
     return REGISTER_MAP[key]
 
 
-def _validate_label_name(name: str, line_no: int) -> None:
+def _validate_label_name(name: str, line_no: int, radix: str = "dec") -> None:
     if not name:
         raise AssemblerError(line_no, "empty label definition before ':'")
     if not _IDENT_RE.match(name):
@@ -160,6 +180,11 @@ def _validate_label_name(name: str, line_no: int) -> None:
         raise AssemblerError(
             line_no,
             f"label name '{name}' collides with reserved register, mnemonic, or directive",
+        )
+    if radix == "hex" and _try_parse_int(name, "hex") is not None:
+        raise AssemblerError(
+            line_no,
+            f"label name '{name}' reads as a hexadecimal number in hex mode; rename it",
         )
 
 
@@ -191,13 +216,14 @@ def _resolve_int_or_label(
     line_no: int,
     allow_label: bool,
     context: str,
+    radix: str = "dec",
 ) -> int:
     cleaned = token.strip()
     if not cleaned:
         raise AssemblerError(line_no, f"missing {context}")
     if _is_register_token(cleaned):
         raise AssemblerError(line_no, f"expected {context}, got register '{cleaned}'")
-    literal = _try_parse_int(cleaned)
+    literal = _try_parse_int(cleaned, radix)
     if literal is not None:
         return literal
     if allow_label and _IDENT_RE.match(cleaned):
@@ -249,7 +275,7 @@ def _reserve_words(
         occupied[address + offset] = line_no
 
 
-def _pass1(source: str) -> Tuple[Dict[str, int], List[_Statement]]:
+def _pass1(source: str, radix: str = "dec") -> Tuple[Dict[str, int], List[_Statement]]:
     """Collect symbol addresses, validate layout/overlaps, and record statements."""
     symbols: Dict[str, int] = {}
     symbol_lines: Dict[str, int] = {}
@@ -270,7 +296,7 @@ def _pass1(source: str) -> Tuple[Dict[str, int], List[_Statement]]:
             # A valid label prefix cannot contain whitespace or parentheses/commas;
             # any ':' would have to belong to a label definition at the start.
             label_candidate = label_part.strip()
-            _validate_label_name(label_candidate, line_no)
+            _validate_label_name(label_candidate, line_no, radix)
             if pc < 0 or pc > MAX_WORD_ADDR:
                 raise AssemblerError(
                     line_no,
@@ -311,6 +337,7 @@ def _pass1(source: str) -> Tuple[Dict[str, int], List[_Statement]]:
                     line_no=line_no,
                     allow_label=False,
                     context=".org word address",
+                    radix=radix,
                 )
                 _check_range(new_pc, 0, MAX_WORD_ADDR, ".org word address", args[0], line_no)
                 pc = new_pc
@@ -319,6 +346,14 @@ def _pass1(source: str) -> Tuple[Dict[str, int], List[_Statement]]:
                 _reserve_words(pc, 1, line_no, occupied, ".word")
                 statements.append(_Statement(line_no, pc, "WORD", ".WORD", operand_text))
                 pc += 1
+            continue
+
+        if (radix == "hex" and head_upper not in ISA_SPECS and not operand_text
+                and _try_parse_int(head, "hex") is not None):
+            # Hex mode: a line holding only a number is one data word.
+            _reserve_words(pc, 1, line_no, occupied, "data word")
+            statements.append(_Statement(line_no, pc, "WORD", ".WORD", head))
+            pc += 1
             continue
 
         if head_upper not in ISA_SPECS:
@@ -332,7 +367,7 @@ def _pass1(source: str) -> Tuple[Dict[str, int], List[_Statement]]:
     return symbols, statements
 
 
-def _encode_instruction(stmt: _Statement, symbols: Dict[str, int]) -> List[int]:
+def _encode_instruction(stmt: _Statement, symbols: Dict[str, int], radix: str = "dec") -> List[int]:
     spec = ISA_SPECS[stmt.mnemonic]
     if spec.opcode in RESERVED_OPCODES or not (0 <= spec.opcode <= 0x1F):
         raise AssemblerError(stmt.line_no, f"internal error: illegal opcode 0x{spec.opcode:02X}")
@@ -358,6 +393,7 @@ def _encode_instruction(stmt: _Statement, symbols: Dict[str, int]) -> List[int]:
                 stmt.line_no,
                 allow_label=False,
                 context="INT index",
+                radix=radix,
             )
             idx_bit = _check_range(val, INT_IDX_MIN, INT_IDX_MAX, "INT index", raw_op, stmt.line_no)
         elif kind == "imm16":
@@ -367,6 +403,7 @@ def _encode_instruction(stmt: _Statement, symbols: Dict[str, int]) -> List[int]:
                 stmt.line_no,
                 allow_label=True,
                 context=f"{stmt.mnemonic} 16-bit immediate",
+                radix=radix,
             )
             _check_range(
                 val,
@@ -384,6 +421,7 @@ def _encode_instruction(stmt: _Statement, symbols: Dict[str, int]) -> List[int]:
                 stmt.line_no,
                 allow_label=False,
                 context=f"{stmt.mnemonic} unsigned 16-bit shift immediate",
+                radix=radix,
             )
             _check_range(
                 val,
@@ -401,6 +439,7 @@ def _encode_instruction(stmt: _Statement, symbols: Dict[str, int]) -> List[int]:
                 stmt.line_no,
                 allow_label=True,
                 context=f"{stmt.mnemonic} target word address",
+                radix=radix,
             )
             _check_range(
                 val,
@@ -425,6 +464,7 @@ def _encode_instruction(stmt: _Statement, symbols: Dict[str, int]) -> List[int]:
                 stmt.line_no,
                 allow_label=True,
                 context=f"{stmt.mnemonic} 16-bit offset",
+                radix=radix,
             )
             _check_range(
                 off_val,
@@ -458,7 +498,7 @@ def _encode_instruction(stmt: _Statement, symbols: Dict[str, int]) -> List[int]:
     return [word1, word2]
 
 
-def _pass2(statements: Sequence[_Statement], symbols: Dict[str, int]) -> List[int]:
+def _pass2(statements: Sequence[_Statement], symbols: Dict[str, int], radix: str = "dec") -> List[int]:
     """Encode all statements into a 4096-word memory array padded with zeros."""
     memory = [0] * MEM_WORDS
     for stmt in statements:
@@ -470,20 +510,32 @@ def _pass2(statements: Sequence[_Statement], symbols: Dict[str, int]) -> List[in
                 stmt.line_no,
                 allow_label=True,
                 context=".word value",
+                radix=radix,
             )
             _check_range(val, WORD32_MIN, WORD32_MAX, ".word 32-bit value", args[0], stmt.line_no)
             memory[stmt.address] = val & 0xFFFFFFFF
         else:
-            encoded = _encode_instruction(stmt, symbols)
+            encoded = _encode_instruction(stmt, symbols, radix)
             for offset, word in enumerate(encoded):
                 memory[stmt.address + offset] = word & 0xFFFFFFFF
     return memory
 
 
-def assemble_text(source: str) -> List[int]:
-    """Assemble assembly source text into a list of 4096 32-bit unsigned integers."""
-    symbols, statements = _pass1(source)
-    return _pass2(statements, symbols)
+def _check_radix(radix: str) -> str:
+    if radix not in RADIXES:
+        raise ValueError(f"unknown number mode {radix!r}: use 'dec' or 'hex'")
+    return radix
+
+
+def assemble_text(source: str, radix: str = "dec") -> List[int]:
+    """Assemble assembly source text into a list of 4096 32-bit unsigned integers.
+
+    radix "dec" (default) keeps the original decimal syntax; "hex" reads every
+    number as hexadecimal and accepts bare data words (the TA test-case format).
+    """
+    _check_radix(radix)
+    symbols, statements = _pass1(source, radix)
+    return _pass2(statements, symbols, radix)
 
 
 def format_mem_image(words: Sequence[int]) -> str:
@@ -507,7 +559,7 @@ def _paths_refer_to_same_file(in_path: Path, out_path: Path) -> bool:
     return False
 
 
-def assemble_file(input_path: Path | str, output_path: Path | str) -> List[int]:
+def assemble_file(input_path: Path | str, output_path: Path | str, radix: str = "dec") -> List[int]:
     """Assemble input_path and atomically write the 4096-line .mem image to output_path."""
     in_path = Path(input_path)
     out_path = Path(output_path)
@@ -518,7 +570,7 @@ def assemble_file(input_path: Path | str, output_path: Path | str) -> List[int]:
         )
 
     source = in_path.read_text(encoding="utf-8")
-    words = assemble_text(source)
+    words = assemble_text(source, radix)
     image_text = format_mem_image(words)
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -561,6 +613,16 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         dest="output_opt",
         help="Path to output .mem image file (e.g., build/smoke.mem)",
     )
+    parser.add_argument(
+        "--hex",
+        action="store_true",
+        help=(
+            "TA format: every number is hexadecimal (with or without 0x), including "
+            ".ORG, data words, branch targets, offsets and immediates; a line holding "
+            "only a number is a data word. Without --hex numbers are decimal unless "
+            "written 0x..."
+        ),
+    )
     return parser
 
 
@@ -582,7 +644,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 1
 
     try:
-        assemble_file(in_path, Path(output_target))
+        assemble_file(in_path, Path(output_target), "hex" if args.hex else "dec")
     except AssemblerError as err:
         print(f"{in_path}:{err.line_no}: error: {err.detail}", file=sys.stderr)
         return 1

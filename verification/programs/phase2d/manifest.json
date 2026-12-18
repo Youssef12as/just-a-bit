@@ -10,6 +10,7 @@
     {"id": "D08_flag_squash", "suite": "p2d", "asm": "verification/programs/phase2d/d08_flag_squash.asm", "use_isa_ref": true, "max_cycles": 600, "stimulus": []},
     {"id": "D09_fwd_priority", "suite": "p2d", "asm": "verification/programs/phase2d/d09_fwd_priority.asm", "use_isa_ref": true, "max_cycles": 400, "stimulus": []},
     {"id": "D10_hw_control", "suite": "p2d", "asm": "verification/programs/phase2d/d10_hw_control.asm", "use_isa_ref": true, "ref_hw_after": [["019", 1], ["029", 1], ["02E", 1], ["031", 1], ["035", 1], ["102", 1], ["03A", 1]], "max_cycles": 800, "stimulus": ["HW_CYC 14", "HW_ON_ISSUE_NEXTPC 02A", "HW_ON_ISSUE_NEXTPC 02F", "HW_ON_ISSUE_NEXTPC 033", "HW_ON_ISSUE_NEXTPC 037", "HW_ON_ISSUE_NEXTPC 103", "HW_ON_ISSUE_NEXTPC 03B"]},
-    {"id": "SORT8", "suite": "p2d", "asm": "verification/programs/phase2d/sort8.asm", "use_isa_ref": true, "max_cycles": 2000, "stimulus": []}
+    {"id": "SORT8", "suite": "p2d", "asm": "verification/programs/phase2d/sort8.asm", "use_isa_ref": true, "max_cycles": 2000, "stimulus": []},
+    {"id": "T01_reset_zero", "suite": "p2d", "asm": "verification/programs/phase2d/t01_reset_zero.asm", "max_cycles": 300, "stimulus": ["RST_CYC 50 2"], "expected": {"outs": ["00000000", "00000000", "00000000", "00000000", "00000000", "00000000", "00000000", "00000000", "00000000", "00001110", "00000000", "00000000", "00000000", "00000000", "00000000", "00000000", "00000000", "00000000", "00000000", "00001110"], "mem_writes": [["FFF", "00000000"], ["FFF", "00000000"]], "regs": {"0": "00001110", "7": "FFFFEEE8"}, "sp": "FFF", "ccr": "110"}}
   ]
 }
