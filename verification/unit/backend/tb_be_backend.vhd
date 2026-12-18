@@ -383,7 +383,7 @@ begin
           next_pc  := num(g_ram(t.addr)(11 downto 0));
           g_epoch  := g_epoch + 1;
         when IADD => alu("000", a, t.imm, '0', true);       write_reg(t.rd, r.y);
-        when LDM  => write_reg(t.rd, t.imm);
+        when LDM  => write_reg(t.rd, x"0000" & t.imm(15 downto 0));   -- zero-extended
         when SHRR => alu("100", a, t.imm, '0', true);       write_reg(t.rd, r.y);
         when SHLR => alu("101", a, t.imm, '0', true);       write_reg(t.rd, r.y);
         when LDD | STD =>
@@ -671,8 +671,13 @@ begin
       if resetting then
         -- Undo effects that the reference applied ahead of the pipeline.
         if mem.live and mem.mw then g_ram(mem.addr) := mem.old_mem; end if;
-        if mem.live and mem.we then g_rf(mem.dst) := mem.old_reg; end if;
-        if wb.live and wb.we then g_rf(wb.dst) := wb.old_reg; end if;
+        -- Reset clears R0-R7 (handout: reset all components), so the
+        -- register writes in flight need no undo.
+        g_rf := (others => ZERO);
+        -- The DUT-side record starts over: only writes seen after this reset
+        -- are compared at the end; reads of the cleared registers are
+        -- checked through every result that depends on them.
+        d_rf := (others => ZERO);  rf_known := (others => '0');
         ex1 := NONE;  ex2 := NONE;  mem := NONE;  wb := NONE;
         g_ccr := "000";  g_shadow := "000";  g_sp := 4095;  g_pc := boot_pc;
         g_epoch := g_epoch + 1;  f_epoch := g_epoch;
@@ -926,7 +931,7 @@ begin
       i2(LDD, 5, 1, 0, 5);  i2(LDM, 6, 0, 0, 16#0105#);
       expect_sel("10", "11", 1);   i2(STD, 0, 6, 5, 16#FFFE#);      -- address 103
       i2(LDD, 7, 1, 0, 3);  i1(OUTP, 0, 7);  i1(HLT);
-      play("store load iadd", 16#020#, (x"FFFFBEF0", x"FFFFBEEF"), 2, 0);
+      play("store load iadd", 16#020#, (x"0000BEF0", x"0000BEEF"), 2, 0);  -- LDM zero-extends
 
       -- Younger writer after an older load, and an older writer under a load.
       new_program(16#020#);
@@ -951,7 +956,7 @@ begin
       expect_sel("00", "00", 0);   i2(CALL, 0, 0, 0, 16#080#);
       org(16#080#);  i1(POP, 3);  i1(OUTP, 0, 3);  i1(HLT);
       in_fixed := true;
-      play("r0 and fixed operands", 16#020#, (x"FFFF8000", IN_VALUE, x"000001F0", x"00000032"), 1, 1);
+      play("r0 and fixed operands", 16#020#, (x"00008000", IN_VALUE, x"000001F0", x"00000032"), 1, 1);
       in_fixed := false;
     end procedure;
 
@@ -1292,6 +1297,7 @@ begin
     end procedure;
 
     procedure random_suite is
+      variable boot : natural;
     begin
       while c_cycles < CYCLES loop
         random_rom;
@@ -1299,7 +1305,14 @@ begin
         w2_pct := rnd.int(3) * 30;
         irq_per_mille := 12 * rnd.int(3);
         vector_pc := rnd.int(4096);
-        start("random program", rnd.int(4096));
+        boot := rnd.int(4096);
+        -- Reset clears R0-R7: the program starts by loading each register
+        -- with a random 32-bit RAM word (LDD Ri, imm(Ri) while Ri is still 0).
+        for i in 0 to 7 loop
+          rom((boot + 2 * i) mod 4096) := slv(LDD, 5) & slv(i, 3) & slv(i, 3) & slv(i, 3) & "00" &
+                                          rom((boot + 2 * i) mod 4096)(15 downto 0);
+        end loop;
+        start("random program", boot);
         for i in 1 to 150 + rnd.int(200) loop
           cycle;
           exit when halted;

@@ -1,6 +1,8 @@
 ; P4: JZ/JN/JC taken & untaken, JMP, CALL/RET, wrong-path flags/HLT/INT/STD
 ; squashed, older STD preserved on taken branch, branch clears only its own
 ; flag, and untaken branch followed by flag writer.
+; LDM zero-extends: -1 and -5 are loaded from data words at 0F0/0F1 (LDD with
+; a base register that is still 0 after reset; no flag change, like LDM).
 .word 16
 .word 512
 .word 528
@@ -24,7 +26,7 @@ p4_after_jmp:
 JC p4_fail
 
 ; 2. Branch clears ONLY its consumed flag: set Z=1 AND C=1, take JZ -> C=1 survives!
-LDM R3, -1
+LDD R3, 0xF0(R3)    ; R3 = FFFFFFFF
 INC R3
 JZ p4_jz_kept_c
 JMP p4_fail
@@ -44,7 +46,7 @@ JMP p4_fail
 
 p4_untaken_ok:
 ; 4. JN taken & untaken + CALL/RET
-LDM R4, -5
+LDD R4, 0xF1(R4)    ; R4 = FFFFFFFB
 IADD R4, R4, 0
 JN p4_jn_taken
 JMP p4_fail
@@ -76,3 +78,6 @@ RTI
 LDM R1, 0xBAD2
 OUT R1
 RTI
+.org 240
+.word 0xFFFFFFFF
+.word 0xFFFFFFFB

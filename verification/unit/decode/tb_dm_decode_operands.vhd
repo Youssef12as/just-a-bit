@@ -9,6 +9,10 @@
 --              next_seq_pc with nonzero qb.
 --       - D1e: SWAP step 0 (dst = rd) and step 1 (dst = rb), plus non-SWAP
 --              with swp_step = '1' keeping dst = rd.
+--   * TA release: imm_signed. The directed table runs with imm_signed = '1'
+--     (IADD, sign extension); a second directed set checks imm_signed = '0'
+--     (LDM, zero extension) on 0000, 7FFF, 8000, FFFC, FFFF; the random part
+--     draws imm_signed.
 --   * Deterministic seeded randomized checks (recorded seed = 0x2A10_DE01).
 -------------------------------------------------------------------------------
 library ieee;
@@ -31,6 +35,7 @@ architecture sim of tb_dm_decode_operands is
   signal swp_step_s    : std_logic := '0';
   signal is_imm_s      : std_logic := '0';
   signal is_call_s     : std_logic := '0';
+  signal imm_signed_s  : std_logic := '1';
 
   signal dst_s         : reg_idx_t;
   signal b_seed_s      : word_t;
@@ -115,6 +120,7 @@ begin
       swp_step    => swp_step_s,
       is_imm      => is_imm_s,
       is_call     => is_call_s,
+      imm_signed  => imm_signed_s,
       dst         => dst_s,
       b_seed      => b_seed_s,
       imm12       => imm12_s
@@ -133,6 +139,9 @@ begin
     variable r_step    : std_logic;
     variable r_imm     : std_logic;
     variable r_call    : std_logic;
+    variable r_signed  : std_logic;
+    type ldm_vec_t is array (0 to 4) of imm_t;
+    constant LDM_IMMS  : ldm_vec_t := (x"0000", x"7FFF", x"8000", x"FFFC", x"FFFF");
     variable mode      : natural;
     variable exp_dst   : reg_idx_t;
     variable exp_b     : word_t;
@@ -156,6 +165,22 @@ begin
       check_equal(imm12_s,  VECTORS(i).exp_imm12,  VECTORS(i).id & " imm12");
     end loop;
 
+    -- imm_signed = '0' (LDM): bits 31:16 are zero for every pattern.
+    for i in LDM_IMMS'range loop
+      rd_s <= "011";  rb_s <= "000";  qb_s <= x"DEADBEEF";
+      imm16_s <= LDM_IMMS(i);  next_seq_pc_s <= x"123";
+      is_swp_s <= '0';  swp_step_s <= '0';  is_imm_s <= '1';  is_call_s <= '0';
+      imm_signed_s <= '0';
+      wait for 1 ns;
+      check_equal(b_seed_s, x"0000" & LDM_IMMS(i), "LDM zero-extend " & to_hstring(LDM_IMMS(i)));
+      check_equal(imm12_s, LDM_IMMS(i)(11 downto 0), "LDM imm12 " & to_hstring(LDM_IMMS(i)));
+      -- Without is_imm the flag has no effect.
+      is_imm_s <= '0';
+      wait for 1 ns;
+      check_equal(b_seed_s, x"DEADBEEF", "imm_signed ignored without is_imm");
+    end loop;
+    imm_signed_s <= '1';
+
     -- Seeded randomized checks (valid mutually exclusive mode selection: normal, imm, call)
     for k in 1 to NUM_RAND loop
       rng     := next_rand(rng);
@@ -169,6 +194,7 @@ begin
       r_swp   := std_logic(rng(3));
       r_step  := std_logic(rng(4));
       mode    := to_integer(rng(6 downto 5)) mod 3;
+      r_signed := std_logic(rng(7));
       if mode = 0 then
         r_imm := '0'; r_call := '0';
       elsif mode = 1 then
@@ -186,6 +212,7 @@ begin
       swp_step_s    <= r_step;
       is_imm_s      <= r_imm;
       is_call_s     <= r_call;
+      imm_signed_s  <= r_signed;
       wait for 1 ns;
 
       -- Independent golden expectations
@@ -198,7 +225,7 @@ begin
       if r_call = '1' then
         exp_b := x"00000" & r_pc;
       elsif r_imm = '1' then
-        if r_imm16(15) = '1' then
+        if r_imm16(15) = '1' and r_signed = '1' then
           exp_b := x"FFFF" & r_imm16;
         else
           exp_b := x"0000" & r_imm16;

@@ -50,3 +50,21 @@ runner::test tb_dm_register_file_sync -limit {1 ms} -sources {
     verification/unit/execute/ex_ref_pkg.vhd
     verification/unit/decode/tb_dm_register_file_sync.vhd
 }
+
+# Register reset (TA release): cold and repeated reset, R0, same-edge write,
+# for the flip-flop bank and for the block-RAM bank with its valid mask.
+runner::test tb_dm_register_file_reset_ff -top tb_dm_register_file_reset -limit {10 us} \
+    -generics {SYNC_READ false} -sources {
+    rtl/common/cpu_types_pkg.vhd
+    rtl/decode/register_file.vhd
+    verification/unit/common/tb_util_pkg.vhd
+    verification/unit/decode/tb_dm_register_file_reset.vhd
+}
+
+runner::test tb_dm_register_file_reset_sync -top tb_dm_register_file_reset -limit {10 us} \
+    -generics {SYNC_READ true} -sources {
+    rtl/common/cpu_types_pkg.vhd
+    rtl/decode/register_file.vhd
+    verification/unit/common/tb_util_pkg.vhd
+    verification/unit/decode/tb_dm_register_file_reset.vhd
+}

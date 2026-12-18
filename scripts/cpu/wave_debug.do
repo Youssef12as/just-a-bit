@@ -38,6 +38,9 @@ add wave -noupdate -radix unsigned    -label wb_rd   /tb_cpu_program/dut/cpu_bac
 add wave -noupdate -radix hexadecimal -label wb_data /tb_cpu_program/dut/cpu_backend_i/wb_data
 add wave -noupdate -label out_we    /tb_cpu_program/dut/out_we
 add wave -noupdate -radix hexadecimal -label raw_out /tb_cpu_program/dut/raw_out
+add wave -noupdate -divider {Register file storage}
+add wave -noupdate -radix hexadecimal -label {RF array} /tb_cpu_program/dut/cpu_backend_i/u_rf/regs
+add wave -noupdate -radix binary      -label {RF valid (R7..R0)} /tb_cpu_program/rf_valid_view
 
 TreeUpdate [SetDefaultTree]
 update

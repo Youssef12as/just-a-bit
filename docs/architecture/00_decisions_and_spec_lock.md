@@ -23,6 +23,7 @@ We verified `Architecture_Project_F26.pdf` line-by-line regarding `LDM Rdst, Imm
 
 Because `Architecture_Project_F26.pdf` does **not** explicitly contain the term *"zero-extend"* or specify bits `<31:16>` (unlike explicit bit assignments elsewhere), the locked hardware decision stands unchanged:
 - **`LDM` uses shared Sign-Extension (`16 -> 32`) identically to `IADD`**, eliminating `Zero_Ext` control logic and any sign/zero-extend MUX.
+- **Superseded in release 012:** `LDM` zero-extends, exactly as the quoted line says (`Imm<15:0>` into a 32-bit register), and as the TA TwoOperand case expects. `IADD` keeps sign extension. See A01 in `docs/decisions/architecture_updates.md`.
 
 ---
 
@@ -38,7 +39,7 @@ Because `Architecture_Project_F26.pdf` does **not** explicitly contain the term 
 | **L06** | **Default Memory Address** | Default (`0` / Flush-Safe) value on `Memory.Address` MUX chain is **`PC`**. | Any flushed `'0'` or non-memory instruction in `MEM` automatically leaves `Memory.Address = PC` for instruction fetching. |
 | **L07** | **Stack Pointer Control** | Flush-safe **2-bit control**: `SP_En` (`0 = Hold`, `1 = Update`) and `Is_Pop` (`0 = Push` using `SP`, updating `SP <= SP - 1`; `1 = Pop` using `SP + 1`, updating `SP <= SP + 1`). Single 12-bit Add/Sub and **single `SP` register driver**. | All-zeros flush (`SP_En=0`) safely holds `SP`. `INT/RST FSM` stack decrement enters through this **exact same EX2 `SP` MUX**, eliminating dual drivers. |
 | **L08** | **`In_Port` & `WBDataSel`** | Keep `In_Port` in **EX1** (`Is_Input` MUX on `ALU SrcB`) with **`ALU_Op = PASS_B (111)`**. `WBDataSel` remains **1-bit** (`0 = ReadPort`, `1 = ALURes`). | Preserves zero-stall forwarding for `IN -> consumer` without expanding `WBDataSel` to a 3-to-1 MUX. |
-| **L09** | **`LDM` Extension** | Shared **Sign-Extend** (`16 -> 32`) with `IADD` (before EX1 `ALU SrcB`). No `Zero_Ext` bit or extra MUX. | Minimal LUTs per locked team decision (see Section 2 spec note). |
+| **L09** | **`LDM` Extension** | ~~Shared Sign-Extend with `IADD`~~ **Release 012: LDM zero-extends, IADD sign-extends** (one gate on the extension bits, `imm_signed`). | Handout `R[Rdst] ← Imm<15:0>` and the TA TwoOperand case (see Section 2 note, A01). |
 | **L10** | **`ALU_Op` Fixes** | `IN -> 111 (PASS_B)`, `LDD/STD -> 110 (PASS_A)`, `INC -> 000 (ADD) + Is_INC`, `LDM -> 111 (PASS_B)`, `SWAP -> 111 (Step 0) / 110 (Step 1)`. | Fixes broken `IN` and `LDD/STD` address generation (`EX2 ADD = ALURes[11:0] + Imm[11:0]`). |
 | **L11** | **`IS_2WORD` vs `Is_Imm`** | `IS_2WORD` covers all 11 two-word opcodes (`0x12–0x1D`, HDU/Fetch). `Is_Imm` covers ONLY ALU immediate ops (`IADD, LDM, SHR, SHL`). | Fixes `Table 23` conflation where branches and `LDD/STD` wrongly asserted `Is_Imm = 1`. |
 | **L12** | **Branches, `CALL`, `HDU` & `ALU` Flush** | `CALL` asserts `JMP = 1` (jumps to `Imm`) and pushes `header_pc + 2`. EX2 comparator computes `wrong_branching = Actual_Taken XOR Decision`. Flush MUX above EX1 ALU is `2-to-1` (control bundle vs `'0'`). | Fixes non-jumping `CALL`, prevents flushing correctly predicted taken branches, and fixes 4-to-1 Flush MUX schematic bug. |

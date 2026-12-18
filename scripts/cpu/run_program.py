@@ -283,10 +283,10 @@ def tcl_quote(s: str) -> str:
     return "{" + s.replace("\\", "/") + "}"
 
 
-def assemble_to_mem(asm_path: pathlib.Path, out_mem: pathlib.Path) -> Tuple[bool, str]:
+def assemble_to_mem(asm_path: pathlib.Path, out_mem: pathlib.Path, hex_mode: bool = False) -> Tuple[bool, str]:
     out_mem.parent.mkdir(parents=True, exist_ok=True)
     proc = subprocess.run(
-        [sys.executable, str(ASSEMBLER_PY), str(asm_path), "-o", str(out_mem)],
+        [sys.executable, str(ASSEMBLER_PY), str(asm_path), "-o", str(out_mem)] + (["--hex"] if hex_mode else []),
         capture_output=True,
         text=True,
     )
@@ -314,6 +314,7 @@ def run_single_program(
     verbose: bool = False,
     profile: str = "reference",
     predictor: str = "static",
+    hex_mode: bool = False,
 ) -> Tuple[int, Dict[str, str], str]:
     """Validate inputs, allocate a fresh owned child run dir, assemble/compile/simulate, and return (exit_code, summary, log)."""
     # 0. Validate EVERYTHING before creating or modifying any directory!
@@ -386,7 +387,7 @@ def run_single_program(
     # 1. Stage or assemble program image into actual_run_dir/program.mem
     staged_mem = actual_run_dir / "program.mem"
     if ext == ".asm":
-        ok, asm_msg = assemble_to_mem(input_path, staged_mem)
+        ok, asm_msg = assemble_to_mem(input_path, staged_mem, hex_mode)
         if not ok:
             return 1, {"status": "ASM_ERROR", "run_dir": str(actual_run_dir)}, f"Assembler failed on '{input_path}':\n{asm_msg}"
     else:
@@ -540,6 +541,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--expect", default=None, help="Optional expectation file (.expect); omit for observation mode")
     parser.add_argument("--stim", default=None, help="Optional timed stimulus file (.stim)")
     parser.add_argument("--observe", action="store_true", help="Explicit observation mode (no expected checks)")
+    parser.add_argument("--hex", action="store_true",
+                        help="Assemble the .asm in TA hex mode (every number hexadecimal, bare data words)")
     parser.add_argument("--allow-timeout", action="store_true", help="Allow bounded non-halting run in observation mode")
     parser.add_argument("--max-cycles", type=int, default=600, help="Maximum active clock cycles (default: 600)")
     parser.add_argument("--quiet-cycles", type=int, default=12, help="Quiet cycles checked after HLT (default: 12)")
@@ -644,6 +647,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         wall_timeout=args.timeout,
         verbose=args.verbose,
         profile=args.profile,
+        hex_mode=args.hex,
         predictor=args.predictor,
     )
 

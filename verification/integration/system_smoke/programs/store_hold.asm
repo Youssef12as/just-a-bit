@@ -9,7 +9,7 @@ OUT R6
 LDM R1,0x1234
 SHL R1,16
 IADD R1,R1,0x5678   ; R1 = 12345678
-LDM R2,0xB100       ; R2 = FFFFB100, address bits are 100
+LDM R2,0xB100       ; R2 = 0000B100 (LDM zero-extends), address bits are 100
 STD R1,4(R2)        ; M[104] = 12345678
 NOT R1
 STD R1,-1(R2)       ; M[0FF] = EDCBA987

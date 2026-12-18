@@ -9,6 +9,11 @@ Implements the CMPS 301 32-bit ISA directly from:
 Does not read or call any VHDL RTL. Used to compute independent expected
 events (OUTs, MEM_WRs, final initialized registers, SP, CCR) for P9 seeded
 mixed programs and cross-checks.
+
+TA release semantics (docs/reports/012-ta-release.md):
+  - Reset clears R0..R7 (and CCR); a register read before any write is 0.
+  - LDM loads Imm<15:0> zero-extended (handout p.3, TA TwoOperand case).
+    IADD still adds the sign-extended immediate.
 """
 
 from __future__ import annotations
@@ -140,9 +145,8 @@ def simulate_image(
     steps = 0
 
     def read_reg(r: int) -> int:
-        if r not in regs:
-            raise RuntimeError(f"Uninitialized register R{r} read at PC=0x{pc:03X}")
-        return regs[r]
+        # Reset clears every register: an unwritten register reads 0.
+        return regs.get(r, 0)
 
     def write_reg(r: int, val: int) -> None:
         v = val & MASK32
@@ -268,7 +272,7 @@ def simulate_image(
             c = 1 if (s >> 32) & 1 else 0
             pc = next_pc
         elif op == OPC_LDM:
-            write_reg(rd, sext16(imm16))
+            write_reg(rd, imm16 & MASK16)   # zero-extended
             pc = next_pc
         elif op == OPC_SHR:
             a_v = read_reg(ra)
@@ -425,7 +429,7 @@ def generate_p9_asm(seed: int, num_ops: int = 128) -> str:
     lines.append("LDM R7, 1280")
     for r in range(7):
         rng = _xorshift32(rng)
-        imm = (rng & 0xFFFF) - 32768  # mix of positive and negative sign-extended seeds
+        imm = (rng & 0xFFFF) - 32768  # assembler range; LDM zero-extends the 16-bit pattern
         lines.append(f"LDM R{r}, {imm}")
 
     shift_counts = [0, 1, 5, 15, 31, 32, 33, 65535]

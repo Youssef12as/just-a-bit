@@ -144,6 +144,8 @@ architecture rtl of cpu_backend is
   signal fa_next, fb_next                 : std_logic_vector(1 downto 0);
   signal sel_a_next, sel_b_next           : std_logic_vector(1 downto 0);
   signal id_cond, id_link_b               : std_logic;
+  signal id_imm_signed                    : std_logic;
+  signal rf_va, rf_vb                     : std_logic;   -- register written since reset
 
   -- EX1
   signal ex1_ctrl                         : ctrl_t;
@@ -224,11 +226,12 @@ begin
 
   rf_we <= wb_reg_write and not rst;
 
+  -- Every register reads 0 after reset (register_file header).
   u_rf : entity work.register_file
     generic map (SYNC_READ => USE_SYNC_RF)
-    port map (clk => clk, we => rf_we, waddr => wb_rd, wdata => wb_data,
+    port map (clk => clk, rst => rst, we => rf_we, waddr => wb_rd, wdata => wb_data,
               ra => ra, rb => rb, qa => rf_qa, qb => rf_qb,
-              qa_reg => rf_qa_reg, qb_reg => rf_qb_reg);
+              qa_reg => rf_qa_reg, qb_reg => rf_qb_reg, va => rf_va, vb => rf_vb);
 
   -- What ex1_a and ex1_b capture, and the select that EX1 uses.
   g_rf_async : if not USE_SYNC_RF generate
@@ -240,23 +243,31 @@ begin
 
   g_rf_sync : if USE_SYNC_RF generate
     signal keep_a, keep_b : std_logic;
+    signal zero_a, zero_b : std_logic;
   begin
     -- The array read at this edge misses the WB write of the same edge, and on
     -- B the immediate, the CALL return address and F. The capture register
-    -- holds that value, or the EX2 result for a producer now in EX2.
-    qa <= ex2_y when fa_next = "10" else wb_data;
-    qb <= ex2_y when fb_next = "10" else wb_data;
+    -- holds that value, or the EX2 result for a producer now in EX2, or 0 for
+    -- a register not written since reset (its array word is not cleared).
     keep_a <= '1' when rf_we = '1' and wb_rd = ra else '0';
     keep_b <= '1' when (rf_we = '1' and wb_rd = rb) or id_is_imm = '1' or id_link_b = '1' else '0';
-    -- A younger producer (01, 10, 11) wins over the WB write.
-    sel_a_next <= "10" when fa_next = "00" and keep_a = '1' else fa_next;
-    sel_b_next <= "10" when fb_next = "00" and keep_b = '1' else fb_next;
+    zero_a <= '1' when fa_next = "00" and keep_a = '0' and rf_va = '0' else '0';
+    zero_b <= '1' when fb_next = "00" and keep_b = '0' and rf_vb = '0' else '0';
+    qa <= ex2_y when fa_next = "10" else (others => '0') when zero_a = '1' else wb_data;
+    qb <= ex2_y when fb_next = "10" else (others => '0') when zero_b = '1' else wb_data;
+    -- A younger producer (01, 10, 11) wins over the WB write and the zero.
+    sel_a_next <= "10" when fa_next = "00" and (keep_a = '1' or zero_a = '1') else fa_next;
+    sel_b_next <= "10" when fb_next = "00" and (keep_b = '1' or zero_b = '1') else fb_next;
   end generate g_rf_sync;
+
+  -- IADD adds a signed immediate; LDM loads it zero-extended.
+  id_imm_signed <= '1' when opcode = OPC_IADD else '0';
 
   u_operands : entity work.decode_operands
     port map (rd => rd, rb => rb, qb => qb, imm16 => id_imm, next_seq_pc => id_next_pc,
               is_swp => is_swap_i, swp_step => swap_step, is_imm => id_is_imm,
-              is_call => id_link_b, dst => id_dst, b_seed => id_b_seed, imm12 => id_imm12);
+              is_call => id_link_b, imm_signed => id_imm_signed,
+              dst => id_dst, b_seed => id_b_seed, imm12 => id_imm12);
 
   u_dependency : entity work.dependency_id
     port map (ra => ra, rb => rb, uses_ra => uses_ra, uses_rb => uses_rb,

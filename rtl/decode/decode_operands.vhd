@@ -8,8 +8,13 @@
 --   * dst    = rb only when is_swp = '1' and swp_step = '1'; otherwise rd.
 --   * imm12  = imm16(11 downto 0) unconditionally.
 --   * b_seed = zero-extended next_seq_pc when is_call = '1',
---              sign-extended imm16 when is_imm = '1',
+--              imm16 extended to 32 bits when is_imm = '1': sign-extended
+--              when imm_signed = '1' (IADD), zero-extended otherwise (LDM,
+--              and SHR/SHL, whose count uses bits 15:0 only),
 --              qb otherwise.
+--   LDM loads Imm<15:0> with bits 31:16 = 0 (handout p.3 and the TA
+--   TwoOperand case); IADD adds a signed immediate. imm_signed defaults to
+--   '1' only so that older wrappers keep their behaviour; cpu_backend drives it.
 --
 -- Written in portable synthesizable VHDL-93.
 -------------------------------------------------------------------------------
@@ -29,6 +34,7 @@ entity decode_operands is
     swp_step    : in  std_logic;
     is_imm      : in  std_logic;
     is_call     : in  std_logic;
+    imm_signed  : in  std_logic := '1';
     dst         : out reg_idx_t;
     b_seed      : out word_t;
     imm12       : out addr_t
@@ -41,10 +47,10 @@ begin
   dst   <= rb when (is_swp = '1' and swp_step = '1') else rd;
   imm12 <= imm16(ADDR_WIDTH-1 downto 0);
 
-  b_seed_proc : process (qb, imm16, next_seq_pc, is_imm, is_call)
+  b_seed_proc : process (qb, imm16, next_seq_pc, is_imm, is_call, imm_signed)
     variable sign_ext : std_logic_vector(DATA_WIDTH-IMM_WIDTH-1 downto 0);
   begin
-    sign_ext := (others => imm16(IMM_WIDTH-1));
+    sign_ext := (others => imm16(IMM_WIDTH-1) and imm_signed);
     if is_call = '1' then
       b_seed <= CALL_PAD & next_seq_pc;
     elsif is_imm = '1' then

@@ -28,6 +28,27 @@
 --     the first halted cycle, after older writes drained), retired (each
 --     instruction that reached WB, SWAP once, plus each software INT entry,
 --     plus the HLT that halted), cond, correct, misses, uncond_redirs.
+--
+-- TA release additions:
+--   * STIM "IN_SEQ <hex>": an input stream in program order. The bench keeps
+--     the next unread value on IN.port and moves to the following value at
+--     the edge where a surviving IN leaves EX1 (the edge at which the ALU
+--     result, IN.port, is captured). Stalls, bubbles, wrong-path INs and
+--     edits to the program therefore do not shift the stream. An IN with no
+--     value left fails the run; with an expectation file every value must be
+--     read. The bench follows ID to EX1 from issue and reads kill_ex1; it
+--     drives no DUT signal other than the top-level ports.
+--   * EXPECT "CHECK_FLAGS" and "FLAGS <pc hex> <CNZ>": every surviving
+--     flag-writing instruction (SETC, NOT, INC, ADD, SUB, AND, CMP, IADD,
+--     SHR, SHL), in program order, with the CCR after its EX1 edge.
+--   * EXPECT "FINAL_MEM" may be given up to 64 times.
+--   * regs_view(0..7): R0..R7 as an instruction reads them, for the waves.
+--     The flip-flop register file is shown as stored. The block-RAM register
+--     file (USE_SYNC_RF) is not cleared by reset; a register whose valid bit
+--     is '0' reads 0, so the view shows 0 for it (rf_valid_view = the mask).
+--     Read-only: nothing in the DUT is driven or forced.
+--   * A register write, OUT, RAM write or CCR that holds U, X, Z, W or -
+--     fails a checked run; observe mode logs it as UNKNOWN_VALUE.
 -------------------------------------------------------------------------------
 library ieee;
 use ieee.std_logic_1164.all;
@@ -72,10 +93,15 @@ architecture sim of tb_cpu_program is
 
   signal sim_done : boolean := false;
 
+  -- Waveform view of R0..R7 (header): read-only monitor of the DUT.
+  signal regs_view     : reg_file_t;
+  signal rf_valid_view : std_logic_vector(NUM_REGS-1 downto 0);
+
   -- Stimulus types
   type stim_kind_t is (
     STIM_NONE,
     STIM_IN_CYC,
+    STIM_IN_SEQ,
     STIM_HW_CYC,
     STIM_HW_ON_ISSUE_NEXTPC,
     STIM_HW_ON_SWAP_STEP0,
@@ -112,6 +138,33 @@ architecture sim of tb_cpu_program is
   type wb_exp_arr_t is array (0 to 2047) of wb_rec_t;
   type reg_exp_arr_t is array (0 to 7) of word_t;
   type reg_chk_arr_t is array (0 to 7) of boolean;
+  type flag_rec_t is record
+    pc  : addr_t;
+    ccr : std_logic_vector(2 downto 0);
+  end record;
+  type flag_exp_arr_t is array (0 to 1023) of flag_rec_t;
+  type fmem_rec_t is record
+    addr : addr_t;
+    data : word_t;
+  end record;
+  type fmem_arr_t is array (0 to 63) of fmem_rec_t;
+
+  function has_meta(v : std_logic_vector) return boolean is
+  begin
+    for i in v'range loop
+      if v(i) /= '0' and v(i) /= '1' then
+        return true;
+      end if;
+    end loop;
+    return false;
+  end function;
+
+  -- Opcodes whose EX1 step writes the CCR.
+  function writes_flags(op : opcode_t) return boolean is
+  begin
+    return op = OPC_SETC or op = OPC_NOT or op = OPC_INC or op = OPC_ADD or op = OPC_SUB or
+           op = OPC_AND or op = OPC_CMP or op = OPC_IADD or op = OPC_SHR or op = OPC_SHL;
+  end function;
 
   -- Parsing helpers (pure VHDL-2008)
   function is_ws(c : character) return boolean is
@@ -235,6 +288,36 @@ begin
 
   clk <= not clk after CLK_PERIOD / 2 when not sim_done else '0';
 
+  g_view_ff : if not USE_SYNC_RF generate
+    view_proc : process
+      alias v_regs is << signal .tb_cpu_program.dut.cpu_backend_i.u_rf.regs : reg_file_t >>;
+    begin
+      regs_view     <= v_regs;
+      rf_valid_view <= (others => '1');
+      wait on v_regs;
+    end process view_proc;
+  end generate g_view_ff;
+
+  g_view_sync : if USE_SYNC_RF generate
+    view_proc : process
+      alias v_regs  is << signal .tb_cpu_program.dut.cpu_backend_i.u_rf.regs : reg_file_t >>;
+      alias v_valid is << signal .tb_cpu_program.dut.cpu_backend_i.u_rf.g_sync.valid :
+                          std_logic_vector(NUM_REGS-1 downto 0) >>;
+    begin
+      for i in 0 to NUM_REGS-1 loop
+        if v_valid(i) = '1' then
+          regs_view(i) <= v_regs(i);
+        elsif v_valid(i) = '0' then
+          regs_view(i) <= (others => '0');
+        else
+          regs_view(i) <= (others => 'U');   -- before the first reset
+        end if;
+      end loop;
+      rf_valid_view <= v_valid;
+      wait on v_regs, v_valid;
+    end process view_proc;
+  end generate g_view_sync;
+
   dut : entity work.cpu_system
     generic map (SIM_LOAD => true, ENABLE_DYNAMIC_PREDICTOR => ENABLE_DYNAMIC_PREDICTOR,
                  USE_SYNC_RF => USE_SYNC_RF, USE_DSP_SHIFT => USE_DSP_SHIFT)
@@ -337,6 +420,7 @@ begin
     alias p_id_sw_int      is << signal .tb_cpu_program.dut.cpu_frontend_i.id_sw_int_s : std_logic >>;
     alias p_sw_pending     is << signal .tb_cpu_program.dut.cpu_frontend_i.sw_pending_r : std_logic >>;
     alias p_hw_req         is << signal .tb_cpu_program.dut.cpu_frontend_i.hw_req_s : std_logic >>;
+    alias p_kill_ex1       is << signal .tb_cpu_program.dut.cpu_backend_i.kill_ex1 : std_logic >>;
     -- Phase 2D trace probes and generics
     alias p_bp_valid       is << signal .tb_cpu_program.dut.bp_valid  : std_logic >>;
     alias p_bp_pred        is << signal .tb_cpu_program.dut.bp_pred   : std_logic >>;
@@ -399,9 +483,25 @@ begin
     variable req_stolen_port_at   : boolean := false;
     variable exp_stolen_port_addr : addr_t  := (others => '0');
     variable seen_stolen_port_at  : boolean := false;
-    variable exp_final_mem_a      : addr_t  := (others => '0');
-    variable exp_final_mem_d      : word_t  := (others => '0');
+    variable exp_fmems            : fmem_arr_t := (others => ((others => '0'), (others => '0')));
+    variable exp_fmem_cnt         : natural := 0;
     variable check_final_mem      : boolean := false;
+    variable check_flags          : boolean := false;
+    variable exp_flags            : flag_exp_arr_t := (others => ((others => '0'), "000"));
+    variable exp_flag_cnt         : natural := 0;
+    variable obs_flag_cnt         : natural := 0;
+    -- TA release: ID to EX1 shadow, IN stream, flag log
+    variable in_seq_mode          : boolean := false;
+    variable in_cyc_used          : boolean := false;
+    variable in_seq_taken         : natural := 0;
+    variable ex1_sh_valid         : boolean := false;
+    variable ex1_sh_op            : opcode_t := (others => '0');
+    variable ex1_sh_pc            : addr_t := (others => '0');
+    variable flag_pend            : boolean := false;
+    variable flag_pend_pc         : addr_t := (others => '0');
+    variable flag_pend_op         : opcode_t := (others => '0');
+    variable s_kill_ex1           : std_logic;
+    variable in_found             : boolean;
 
     -- Observed state & counters
     variable obs_regs        : reg_exp_arr_t := (others => (others => '0'));
@@ -528,6 +628,19 @@ begin
       end if;
     end procedure;
 
+    -- Unknown committed values fail a checked run; observe mode logs them.
+    procedure meta_check(ok : in boolean; msg : in string) is
+    begin
+      if not ok then
+        if has_expect then
+          check(false, msg);
+        else
+          log_line("UNKNOWN_VALUE " & msg);
+          report "tb_cpu_program: " & msg severity warning;
+        end if;
+      end if;
+    end procedure;
+
     procedure load_stim_file is
       variable s_str : string(1 to 256);
       variable slen  : natural;
@@ -559,7 +672,11 @@ begin
         rec := EMPTY_STIM;
         copy_desc(s_str(1 to slen), rec.desc, rec.desc_len);
 
-        if t1(1 to l1) = "IN_CYC" then
+        if t1(1 to l1) = "IN_SEQ" then
+          rec.kind := STIM_IN_SEQ;
+          check(l2 > 0, "tb_cpu_program: IN_SEQ needs a hex value");
+          rec.arg2 := parse_hex_slv(t2(1 to l2), 32);
+        elsif t1(1 to l1) = "IN_CYC" then
           rec.kind := STIM_IN_CYC;
           rec.arg1 := parse_dec_nat(t2(1 to l2));
           rec.arg2 := parse_hex_slv(t3(1 to l3), 32);
@@ -699,9 +816,18 @@ begin
           req_stolen_port_at   := true;
           exp_stolen_port_addr := parse_hex_slv(t2(1 to l2), 12);
         elsif t1(1 to l1) = "FINAL_MEM" then
+          check(exp_fmem_cnt <= exp_fmems'high, "tb_cpu_program: more than 64 FINAL_MEM lines");
           check_final_mem := true;
-          exp_final_mem_a := parse_hex_slv(t2(1 to l2), 12);
-          exp_final_mem_d := parse_hex_slv(t3(1 to l3), 32);
+          exp_fmems(exp_fmem_cnt).addr := parse_hex_slv(t2(1 to l2), 12);
+          exp_fmems(exp_fmem_cnt).data := parse_hex_slv(t3(1 to l3), 32);
+          exp_fmem_cnt := exp_fmem_cnt + 1;
+        elsif t1(1 to l1) = "CHECK_FLAGS" then
+          check_flags := true;
+        elsif t1(1 to l1) = "FLAGS" then
+          check(exp_flag_cnt <= exp_flags'high, "tb_cpu_program: too many FLAGS lines");
+          exp_flags(exp_flag_cnt).pc  := parse_hex_slv(t2(1 to l2), 12);
+          exp_flags(exp_flag_cnt).ccr := parse_bin3(t3(1 to l3));
+          exp_flag_cnt := exp_flag_cnt + 1;
         else
           check(false, "tb_cpu_program: unknown EXPECT directive '" & t1(1 to l1) & "'");
         end if;
@@ -743,6 +869,12 @@ begin
     -- 2. Load optional stimulus & expectation files
     load_stim_file;
     load_expect_file;
+    for i in 0 to stim_cnt-1 loop
+      if stims(i).kind = STIM_IN_SEQ then in_seq_mode := true; end if;
+      if stims(i).kind = STIM_IN_CYC then in_cyc_used := true; end if;
+    end loop;
+    check(not (in_seq_mode and in_cyc_used),
+          "tb_cpu_program: STIM_FILE mixes IN_SEQ and IN_CYC; use one of them");
     if STIM_FILE'length > 0 and (has_expect or REQUIRE_STIM_FIRED) then
       check(stim_cnt > 0,
             "tb_cpu_program: STIM_FILE '" & STIM_FILE & "' contains zero stimulus directives");
@@ -782,6 +914,18 @@ begin
     -- 4. Main active execution loop
     for cyc in 0 to MAX_CYCLES-1 loop
       trace_cyc := cyc;
+
+      -- IN stream: the next unread value stays on IN.port until an IN takes it.
+      if in_seq_mode then
+        in_cur := (others => '0');
+        for i in 0 to stim_cnt-1 loop
+          if stims(i).kind = STIM_IN_SEQ and not stims(i).fired then
+            in_cur := stims(i).arg2;
+            exit;
+          end if;
+        end loop;
+        in_port <= in_cur;
+      end if;
 
       -- Apply cycle-timed IN_CYC and RST_CYC stimuli before edge
       for i in 0 to stim_cnt-1 loop
@@ -921,6 +1065,30 @@ begin
       s_id_pred        := p_id_pred;
       s_wb_live        := p_wb_live;
       s_push_sw        := p_push_sw;
+      s_kill_ex1       := p_kill_ex1;
+
+      -- The CCR after the EX1 edge of the previous flag writer.
+      if flag_pend then
+        flag_pend := false;
+        log_line("CYC " & integer'image(cyc) & " FLAGS pc=" & to_hstring(flag_pend_pc) &
+                 " op=" & to_hstring(flag_pend_op) & " ccr=" & to_string(s_ccr));
+        meta_check(not has_meta(s_ccr), TEST_NAME & " cyc=" & integer'image(cyc) &
+              ": CCR holds an unknown value " & to_string(s_ccr) & " after pc=" & to_hstring(flag_pend_pc));
+        if check_flags then
+          if obs_flag_cnt >= exp_flag_cnt then
+            check(false, TEST_NAME & " cyc=" & integer'image(cyc) & ": unexpected extra flag write #" &
+                  integer'image(obs_flag_cnt) & " at pc=" & to_hstring(flag_pend_pc) &
+                  " (expected " & integer'image(exp_flag_cnt) & " total)");
+          else
+            check(flag_pend_pc = exp_flags(obs_flag_cnt).pc and s_ccr = exp_flags(obs_flag_cnt).ccr,
+                  TEST_NAME & " cyc=" & integer'image(cyc) & " flag write #" & integer'image(obs_flag_cnt) &
+                  " mismatch: got pc=" & to_hstring(flag_pend_pc) & " CNZ=" & to_string(s_ccr) &
+                  ", expected pc=" & to_hstring(exp_flags(obs_flag_cnt).pc) &
+                  " CNZ=" & to_string(exp_flags(obs_flag_cnt).ccr));
+          end if;
+        end if;
+        obs_flag_cnt := obs_flag_cnt + 1;
+      end if;
 
       if s_in_isr = '1' and s_rst = '0' then
         isr_cyc_cnt := isr_cyc_cnt + 1;
@@ -941,6 +1109,10 @@ begin
         quiet_cnt        := 0;
         w2_track_active  := false;
         w2_track_retried := false;
+        -- Reset clears R0-R7: the record of committed register values starts
+        -- over at zero (defined values, compared with the register file below).
+        obs_regs         := (others => (others => '0'));
+        obs_reg_written  := (others => true);
         log_line("CYC " & integer'image(cyc) & " WARM_RST");
       else
         if s_wb_rd_val = '1' then
@@ -1028,6 +1200,9 @@ begin
 
         -- RF writeback event (exact ordered (rd, data) verification when CHECK_WBS enabled!)
         if s_rf_we = '1' then
+          meta_check(not has_meta(s_wb_data) and not has_meta(s_wb_rd),
+                TEST_NAME & " cyc=" & integer'image(cyc) & ": register write of an unknown value R" &
+                to_hstring(s_wb_rd) & "=" & to_hstring(s_wb_data));
           rd_idx := to_integer(unsigned(s_wb_rd));
           obs_regs(rd_idx)        := s_wb_data;
           obs_reg_written(rd_idx) := true;
@@ -1053,6 +1228,8 @@ begin
 
         -- OUT strobe event (check order & value immediately!)
         if s_out_we = '1' then
+          meta_check(not has_meta(s_raw_out), TEST_NAME & " cyc=" & integer'image(cyc) &
+                ": OUT of an unknown value " & to_hstring(s_raw_out));
           log_line("CYC " & integer'image(cyc) & " OUT val=" & to_hstring(s_raw_out) &
                    " idx=" & integer'image(obs_out_cnt) & " fetch_pc=" & to_hstring(s_fetch_pc));
           if check_outs then
@@ -1070,6 +1247,9 @@ begin
 
         -- RAM write event (check EVERY live RAM write against expected list!)
         if s_ram_we = '1' then
+          meta_check(not has_meta(s_ram_wdata) and not has_meta(s_ram_addr),
+                TEST_NAME & " cyc=" & integer'image(cyc) & ": RAM write of an unknown value M[" &
+                to_hstring(s_ram_addr) & "]=" & to_hstring(s_ram_wdata));
           mem_wr_seen_cnt := mem_wr_seen_cnt + 1;
           obs_ram(to_integer(unsigned(s_ram_addr))) := s_ram_wdata;
           log_line("CYC " & integer'image(cyc) & " MEM_WR addr=" & to_hstring(s_ram_addr) &
@@ -1175,6 +1355,44 @@ begin
         step1_pipe := (s_issue and s_is_swap and s_swap_step) & step1_pipe(1 to 3);
       end if;
 
+      -- The instruction in EX1 leaves it at this edge unless killed or reset.
+      if ex1_sh_valid and s_rst = '0' and s_kill_ex1 = '0' then
+        if writes_flags(ex1_sh_op) then
+          flag_pend    := true;
+          flag_pend_pc := ex1_sh_pc;
+          flag_pend_op := ex1_sh_op;
+        end if;
+        if ex1_sh_op = OPC_IN and in_seq_mode then
+          in_found := false;
+          for i in 0 to stim_cnt-1 loop
+            if stims(i).kind = STIM_IN_SEQ and not stims(i).fired then
+              check(in_port = stims(i).arg2, TEST_NAME & " cyc=" & integer'image(cyc) &
+                    ": IN.port does not hold the next stream value");
+              stims(i).fired := true;
+              in_found := true;
+              log_line("CYC " & integer'image(cyc) & " IN_TAKEN pc=" & to_hstring(ex1_sh_pc) &
+                       " val=" & to_hstring(stims(i).arg2) & " n=" & integer'image(in_seq_taken));
+              exit;
+            end if;
+          end loop;
+          check(in_found, TEST_NAME & " cyc=" & integer'image(cyc) & ": IN at pc=" &
+                to_hstring(ex1_sh_pc) & " has no input value left in the IN_SEQ stream");
+          in_seq_taken := in_seq_taken + 1;
+        end if;
+      end if;
+      -- What enters EX1 at this edge.
+      if s_rst = '0' and s_issue = '1' then
+        ex1_sh_valid := true;
+        ex1_sh_op    := s_id_header(HDR_OPCODE_HI downto HDR_OPCODE_LO);
+        if s_two_word = '1' then
+          ex1_sh_pc := std_logic_vector(unsigned(s_id_next_pc) - 2);
+        else
+          ex1_sh_pc := std_logic_vector(unsigned(s_id_next_pc) - 1);
+        end if;
+      else
+        ex1_sh_valid := false;
+      end if;
+
       -- Advance clock edge and check post-edge registered OUT retention!
       wait until rising_edge(clk);
       wait for 1 ns;
@@ -1250,7 +1468,9 @@ begin
              " misses=" & integer'image(obs_misses) &
              " cond_taken=" & integer'image(obs_cond_taken) &
              " uncond_redirs=" & integer'image(obs_uncond) &
-             " predicts=" & integer'image(obs_predicts));
+             " predicts=" & integer'image(obs_predicts) &
+             " in_taken=" & integer'image(in_seq_taken) &
+             " flag_writes=" & integer'image(obs_flag_cnt));
 
     -- Log any unfired stimuli before closing trace file so diagnostics are always flushed
     if STIM_FILE'length > 0 then
@@ -1325,6 +1545,12 @@ begin
           check_equal(obs_regs(r), exp_regs(r), TEST_NAME & ": final R" & integer'image(r) & " mismatch");
         end if;
       end loop;
+      -- The register file itself must hold what was committed since the last
+      -- reset, and 0 in a register not written since then.
+      for r in 0 to 7 loop
+        check_equal(regs_view(r), obs_regs(r), TEST_NAME & ": register file R" & integer'image(r) &
+                    " differs from the committed writes");
+      end loop;
       if check_sp then
         check_equal(p_sp_addr, exp_sp, TEST_NAME & ": final SP mismatch");
       end if;
@@ -1374,8 +1600,13 @@ begin
               to_hstring(exp_stolen_port_addr) & " was not observed");
       end if;
       if check_final_mem then
-        check_equal(obs_ram(to_integer(unsigned(exp_final_mem_a))), exp_final_mem_d,
-                    TEST_NAME & ": final RAM[" & to_hstring(exp_final_mem_a) & "] mismatch");
+        for i in 0 to exp_fmem_cnt-1 loop
+          check_equal(obs_ram(to_integer(unsigned(exp_fmems(i).addr))), exp_fmems(i).data,
+                      TEST_NAME & ": final RAM[" & to_hstring(exp_fmems(i).addr) & "] mismatch");
+        end loop;
+      end if;
+      if check_flags then
+        check_equal(obs_flag_cnt, exp_flag_cnt, TEST_NAME & ": total flag-write count mismatch");
       end if;
     end if;
 

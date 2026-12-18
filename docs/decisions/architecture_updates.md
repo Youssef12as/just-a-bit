@@ -6,14 +6,14 @@ This addendum applies to component development. Course requirements and confirme
 
 | ID | Current behavior | Change point if clarified |
 | --- | --- | --- |
-| A01 | LDM and IADD sign-extend 16 to 32. FFFF becomes FFFFFFFF. | Decode operand preparation |
+| A01 | **Superseded in release 012 for LDM:** LDM zero-extends (handout: `R[Rdst] ← Imm<15:0>`; the TA TwoOperand case expects `LDM R3, FFFC` = 0000FFFC). IADD still sign-extends, so `IADD R1, R1, FFFF` subtracts 1. LDD/STD offsets are unaffected (only bits 11-0 are used). | Decode operand preparation (`imm_signed`, set for IADD only) |
 | A02 | Logical SHL and SHR update Z/N. Count 0 preserves C. Counts 1–31 use last bit out. Larger counts clear Y and C. | ALU carry hold and vectors |
 | A03 | SUB/CMP use unsigned no-borrow. C=1 iff A >= B. | Arithmetic carry output and JC tests |
 | A04 | No nested interrupt handlers assumed. Keep one Shadow CCR. | Later interrupt design |
-| A05 | Decimal by default, explicit 0x hex, .org and .word. | Assembler only |
+| A05 | Decimal by default, explicit 0x hex, .org and .word. Release 012 adds `--hex`: every number is hexadecimal, as in the TA test files, and a bare number line is a data word. | Assembler only |
 | A06 | Team reports a one-cycle hardware interrupt. Preserve a pending pulse until accepted, subject to reset and committed halt. | Interrupt controller |
 | A07 | Team reports hardware priority on simultaneous HWINT and software INT. Resume at any deferred valid INT exactly once. | Interrupt controller |
-| A08 | General register and CCR reset values await clarification. No bulk RF clear in 2A. Preload tested RF addresses through writes. Prevent writes during reset at integration. Trial CCR reset is zero. | RF and later CCR |
+| A08 | **Resolved in release 012:** reset clears R0-R7 (handout advice 13, "always reset all components"; the TA cases read registers that were never written and expect 0). The logic register file clears its flip-flops; the block-RAM register file keeps its array (no bulk RAM reset) and clears an 8-bit valid mask, and a register whose bit is 0 reads as 0 until its first write. CCR resets to zero. Writes during reset stay blocked. | `register_file` (`rst`, `va`/`vb`), `cpu_backend` read-select |
 
 ## Decisions affecting this phase
 

@@ -1,5 +1,8 @@
 ; P2: IN, MOV, NOT, AND, INC overflow, ADD/SUB wrap, CMP (<, =, >) without
-; modifying destination register, negative LDM and negative IADD.
+; modifying destination register, negative constants and negative IADD.
+; LDM zero-extends, so the negative constants are loaded from data words
+; (LDD from 0F0/0F1 with a base register that is still 0 after reset):
+; two words and no flag change, like the LDM they replace.
 ; Stimulus: IN_CYC 0 12345678
 .word 16
 .word 192
@@ -9,8 +12,8 @@
 .org 16
 IN R1
 OUT R1
-LDM R2, -1
-LDM R3, -32768
+LDD R2, 0xF0(R2)    ; R2 = FFFFFFFF
+LDD R3, 0xF1(R3)    ; R3 = FFFF8000
 MOV R4, R2
 NOT R4
 AND R5, R1, R3
@@ -90,3 +93,6 @@ HLT
 RTI
 .org 208
 RTI
+.org 240
+.word 0xFFFFFFFF
+.word 0xFFFF8000

@@ -562,5 +562,142 @@ class TestErrorHandlingAndAtomicity(unittest.TestCase):
                 self.assertEqual(src_file.read_text(encoding="utf-8"), original_source)
 
 
+class TestHexMode(unittest.TestCase):
+    """TA format (--hex): every number is hexadecimal; bare numbers are data words.
+
+    Expected words are hand-derived from doc 01: word 1 = opcode<<27 | Rdst<<24 |
+    Rsrc1<<21 | Rsrc2<<18 | idx<<17, word 2 = the 16-bit field.
+    """
+
+    TA_STYLE = textwrap.dedent("""\
+        # all numbers in hex format
+        # this is a commented line
+
+        .ORG 0  #this is the reset address
+        200
+
+        .ORG 1  #hardware interrupt vector
+        0C00
+        .ORG 2
+        800
+        .ORG 3  #INT1
+        0A00
+
+        .ORG 200
+        LDM R3, FFFC
+        IADD R5,R3,2     #two words
+        SHL  R2,0F
+        LDD R3, 51(R0)
+        STD R2, 50(R0)
+        loop:
+        JZ  30
+        JMP loop
+        INT 1
+        .ORG 800
+        RTI
+        """)
+
+    def _hex(self, source: str) -> list[int]:
+        return assemble_text(source, "hex")
+
+    def test_reset_and_interrupt_vectors_are_hex_data_words(self) -> None:
+        mem = self._hex(self.TA_STYLE)
+        self.assertEqual(mem[0], 0x200)
+        self.assertEqual(mem[1], 0xC00)
+        self.assertEqual(mem[2], 0x800)
+        self.assertEqual(mem[3], 0xA00)
+        self.assertEqual(mem[0x800], 0x10 << 27)  # RTI at hex .ORG 800
+
+    def test_every_number_kind_is_hex_including_digit_only_values(self) -> None:
+        mem = self._hex(self.TA_STYLE)
+        # LDM R3, FFFC at 0x200
+        self.assertEqual(mem[0x200], (0x13 << 27) | (3 << 24))
+        self.assertEqual(mem[0x201], 0xFFFC)
+        # IADD R5,R3,2: immediate 2
+        self.assertEqual(mem[0x202], (0x12 << 27) | (5 << 24) | (3 << 21))
+        self.assertEqual(mem[0x203], 0x0002)
+        # SHL R2,0F: count 15
+        self.assertEqual(mem[0x204], (0x15 << 27) | (2 << 24) | (2 << 21))
+        self.assertEqual(mem[0x205], 0x000F)
+        # LDD R3, 51(R0): offset 0x51, not 51 decimal
+        self.assertEqual(mem[0x206], (0x16 << 27) | (3 << 24) | (0 << 21))
+        self.assertEqual(mem[0x207], 0x0051)
+        # STD R2, 50(R0): base R0 in Rsrc1, data R2 in Rsrc2
+        self.assertEqual(mem[0x208], (0x17 << 27) | (0 << 21) | (2 << 18))
+        self.assertEqual(mem[0x209], 0x0050)
+        # JZ 30: target 0x030; label loop still resolves
+        self.assertEqual(mem[0x20A], 0x18 << 27)
+        self.assertEqual(mem[0x20B], 0x0030)
+        self.assertEqual(mem[0x20C], 0x1C << 27)
+        self.assertEqual(mem[0x20D], 0x020A)
+        self.assertEqual(mem[0x20E], (0x11 << 27) | (1 << 17))
+
+    def test_same_digits_differ_between_modes(self) -> None:
+        dec = assemble_text(".org 10\nLDM R1, 10\n.word 20\n")
+        hexm = self._hex(".org 10\nLDM R1, 10\n.word 20\n")
+        self.assertEqual(dec[10 + 1], 10)
+        self.assertEqual(dec[12], 20)
+        self.assertEqual(hexm[0x10 + 1], 0x10)
+        self.assertEqual(hexm[0x12], 0x20)
+        self.assertEqual(sum(1 for w in dec if w), 3)
+        self.assertEqual(sum(1 for w in hexm if w), 3)
+
+    def test_negative_values_and_explicit_prefix(self) -> None:
+        mem = self._hex("IADD R1,R1,-1\nLDM R2,-10\n.word -1\n0x7F\nLDD R3,-2(R4)\n")
+        self.assertEqual(mem[1], 0xFFFF)
+        self.assertEqual(mem[3], 0xFFF0)          # -0x10
+        self.assertEqual(mem[4], 0xFFFFFFFF)
+        self.assertEqual(mem[5], 0x7F)
+        self.assertEqual(mem[7], 0xFFFE)
+
+    def test_ranges_are_checked_on_the_hex_value(self) -> None:
+        with self.assertRaises(AssemblerError):
+            self._hex("LDM R1, 10000\n")              # 0x10000 > 0xFFFF
+        with self.assertRaises(AssemblerError):
+            self._hex(".ORG 1000\n")                  # 0x1000 > 0xFFF
+        with self.assertRaises(AssemblerError):
+            self._hex("JMP 1000\n")
+        with self.assertRaises(AssemblerError):
+            self._hex("INT 2\n")
+        self.assertEqual(self._hex(".ORG FFF\n1\n")[0xFFF], 1)
+
+    def test_decimal_mode_is_unchanged(self) -> None:
+        # Bare numbers are still errors and digit-only values are decimal.
+        with self.assertRaises(AssemblerError) as ctx:
+            assemble_text(".org 0\n200\n")
+        self.assertIn("unknown mnemonic", str(ctx.exception))
+        self.assertEqual(assemble_text("LDM R1, 0x10\n")[1], 0x10)
+        with self.assertRaises(AssemblerError):
+            assemble_text("LDM R1, FFFC\n")
+        with self.assertRaises(ValueError):
+            assemble_text("NOP\n", "octal")
+
+    def test_labels_that_read_as_hex_are_rejected(self) -> None:
+        with self.assertRaises(AssemblerError) as ctx:
+            self._hex("BEEF:\nNOP\n")
+        self.assertIn("hexadecimal", str(ctx.exception))
+        # Accepted in decimal mode, where BEEF is not a number.
+        self.assertEqual(assemble_text("BEEF:\nJMP BEEF\n")[1], 0)
+        self.assertEqual(self._hex("main:\nJMP main\n")[1], 0)
+
+    def test_mnemonic_spelled_with_hex_letters_stays_an_instruction(self) -> None:
+        mem = self._hex("ADD R1,R2,R3\n")
+        self.assertEqual(mem[0], (0x08 << 27) | (1 << 24) | (2 << 21) | (3 << 18))
+
+    def test_cli_hex_flag(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "ta case.asm"
+            out = Path(tmp) / "out.mem"
+            src.write_text(self.TA_STYLE, encoding="utf-8")
+            err = io.StringIO()
+            with redirect_stderr(err):
+                self.assertEqual(main([str(src), "-o", str(out)]), 1)
+            self.assertFalse(out.exists())
+            self.assertEqual(main([str(src), "-o", str(out), "--hex"]), 0)
+            lines = out.read_text(encoding="ascii").splitlines()
+            self.assertEqual(len(lines), 4096)
+            self.assertEqual(lines[0], "00000200")
+
+
 if __name__ == "__main__":
     unittest.main()
