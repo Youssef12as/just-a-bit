@@ -531,7 +531,8 @@ def main() -> int:
                 (keep_dir / f"seed_{seed}.asm").write_text(src, encoding="ascii")
                 (keep_dir / f"seed_{seed}_{pred}.log").write_text(log, encoding="utf-8")
                 print("    " + "\n    ".join(l for l in log.splitlines() if "FAIL" in l or "ERROR" in l
-                                            or "mismatch" in l.lower())[:2000])
+                                            or "mismatch" in l.lower()
+                                            or run_suite.RTL_ASSERTION.search(l))[:2000])
                 if args.minimize and status == "FAIL":
                     keep = minimize(p, args.profile, pred, keep_dir / f"min_{seed}", vsim)
                     msrc, _ = render(p, keep)

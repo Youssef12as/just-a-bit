@@ -180,6 +180,15 @@ The self-audit's fault injection (14 faults in staged copies, each run against t
 python experiments/release/mutants.py --audit
 ```
 
+A detector counts as having caught a fault only with exit code 1, a complete report and a functional
+diagnostic (a failed bench check, branch-event check or RTL assertion) for every failed program or seed.
+Any other exit, a missing diagnostic, an incomplete run or tool trouble is reported as `ERROR` for that
+detector. The tests of this rule need no simulator:
+
+```powershell
+python -m unittest discover -s experiments/release
+```
+
 ## 9. Run a course program
 
 1. Write the program in the course assembly syntax (see `assembler/examples/isa_showcase.asm`). Put the
