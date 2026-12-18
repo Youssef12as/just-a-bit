@@ -141,8 +141,8 @@ no on-board loader. Programs are loaded in simulation only.
 python scripts/cpu/run_suite.py --suite all --profile optimized --predictor both --program-csv build/release/programs.csv
 ```
 
-It runs the 25 programs of `verification/programs/phase2c` and `phase2d` in both modes (50 runs, about 12
-minutes on the test machine). Besides each program's expected results, it checks every branch event against
+It runs the 28 programs of `verification/programs/phase2c` and `phase2d` in both modes (56 runs, 7 to 12
+minutes on the test machine, depending on load). Besides each program's expected results, it checks every branch event against
 the predictor model and requires the two modes to have the same committed effects. Then it runs the negative checks. The CSV gets one row per program
 and mode: cycles to HLT, retired instructions, conditional branches, correct predictions, misses, accuracy
 and CPI. The copy for the tested revision is [programs.csv](programs.csv).
@@ -165,6 +165,29 @@ python experiments/release/compare_profiles.py build/release/programs.csv build/
 The other checks: `python scripts/run_tests.py all` (unit and system benches),
 `python experiments/release/mutants.py` (injected defects must be caught) and
 `python -m unittest discover -s assembler/tests`.
+
+Randomized differential programs (generated from fixed seeds, checked against the ISA model and, in dynamic
+mode, the branch-event model; a failing seed is kept and shrunk under `build/phase2c/fuzz/`):
+
+```powershell
+python scripts/cpu/fuzz.py --seeds 1-40 --profile optimized --predictor both --minimize
+```
+
+The self-audit's fault injection (14 faults in staged copies, each run against the suite and fuzz seeds
+1-10; production sources are not touched):
+
+```powershell
+python experiments/release/mutants.py --audit
+```
+
+A detector counts as having caught a fault only with exit code 1, a complete report and a functional
+diagnostic (a failed bench check, branch-event check or RTL assertion) for every failed program or seed.
+Any other exit, a missing diagnostic, an incomplete run or tool trouble is reported as `ERROR` for that
+detector. The tests of this rule need no simulator:
+
+```powershell
+python -m unittest discover -s experiments/release
+```
 
 ## 9. Run a course program
 

@@ -54,6 +54,11 @@ MANIFEST_PATH = REPO_ROOT / "verification" / "programs" / "phase2c" / "manifest.
 MANIFEST_2D_PATH = REPO_ROOT / "verification" / "programs" / "phase2d" / "manifest.json"
 
 BP_RE = re.compile(r"^CYC (\d+) BP pc=([0-9A-F]{3}) pred='([01])' actual='([01])' miss='([01])'")
+# An assertion of the RTL's own invariants (rtl/**: report "cpu_<unit>: ..." severity error).
+RTL_ASSERTION = re.compile(r"\*\* (?:Error|Failure): (?:cpu_frontend|cpu_backend|cpu_system): ")
+# Lines of a failed run that say why it failed; shown as "DIAG [<case>]: <line>".
+DIAG_LINE = re.compile(r"CHECK FAILED|IMAGE ERROR|CPU_RUN_ERR|LAUNCH_ERROR|wall-clock timeout|"
+                       + RTL_ASSERTION.pattern)
 COMMIT_TAGS = (" WB ", " OUT ", " MEM_WR ", " FSM_PUSH ", " RESTORE_RTI ", " MEM_RET ", " HALTED ", " BP ")
 PROGRAM_CSV_COLUMNS = (
     "sha", "simulator", "profile", "mode", "program", "seed", "cycles", "retired", "conditional",
@@ -1015,11 +1020,10 @@ def main(argv: Optional[List[str]] = None) -> int:
             else:
                 overall_ok = False
                 failed_ids.append(cid)
-                for err in bp_errors:
-                    print(f"    DIAG: BRANCH CHECK FAILED: {err}", file=sys.stderr)
-                for line in log.splitlines():
-                    if "CHECK FAILED" in line or "IMAGE ERROR" in line or "CPU_RUN_ERR" in line:
-                        print(f"    DIAG: {line}", file=sys.stderr)
+                diag = [f"BRANCH CHECK FAILED: {err}" for err in bp_errors]
+                diag += [line for line in log.splitlines() if DIAG_LINE.search(line)]
+                for line in diag or [f"no diagnostic (status={summary.get('status', '?')})"]:
+                    print(f"    DIAG [{cid}]: {line}", file=sys.stderr)
 
         print(
             f"SUITE SUMMARY [{alu_tag}]: {passed_cnt}/{len(selected)} passed"

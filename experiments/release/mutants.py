@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """D08 negative controls for the Phase 2D release (docs/phases/02D/verification.md).
 
-    python experiments/release/mutants.py [--only NAME ...] [--list]
+    python experiments/release/mutants.py [--only NAME ...] [--list] [--audit]
 
 Each RTL mutant injects one known defect into a staged copy of the working
 tree (build/mut/<name>; the sources themselves are never touched) and runs
@@ -18,6 +18,16 @@ a missing RAM write in the expectation and a timeout.
 
 Exit code 0 means that the control passed and every mutant and checker
 control was caught as expected.
+
+--audit runs the audit mutants instead (see AUDIT_MUTANTS): each against the
+full program suite and ten randomized programs (scripts/cpu/fuzz.py), and
+reports which detector caught it. A detector counts as CAUGHT only on positive
+evidence: exit code 1, a complete run (every program or seed reported, the
+final result line present and consistent) and a functional diagnostic for
+every failed program or seed. Any other exit, a missing diagnostic, an
+incomplete run or tool trouble is an ERROR, never a catch (classify_suite,
+classify_fuzz). Exit code 0 means every mutant was caught and no detector
+reported an error.
 """
 from __future__ import annotations
 
@@ -105,6 +115,73 @@ MUTANTS: List[Tuple[str, str, object, object, List[Tuple[List[str], str]], str]]
 ]
 
 
+# Audit mutants (python experiments/release/mutants.py --audit): representative
+# faults in the core pipeline, not tied to one check. Each is run against two
+# independent detectors, the full program suite and randomized programs, and
+# the report says which of them caught it. A fault neither catches has escaped.
+AUDIT_MUTANTS: List[Tuple[str, str, str, str, str]] = [
+ ("a01_fwd_priority_b", "rtl/hazards/dependency_id.vhd",
+  '"10" when b_ex2 = \'1\' else\n             "11" when b_mem = \'1\' else',
+  '"11" when b_mem = \'1\' else\n             "10" when b_ex2 = \'1\' else',
+  "port B forwarding prefers MEM over the younger EX2 producer"),
+ ("a02_no_load_stall_ex2", "rtl/hazards/dependency_id.vhd",
+  "((a_ex2 or b_ex2) and ex2_load);", "'0';",
+  "no load-use stall when the load is in EX2"),
+ ("a03_swap_step_fwd", "rtl/hazards/dependency_id.vhd",
+  "\"01\" when a_ex1 = '1' and swap_step = '0' else", "\"01\" when a_ex1 = '1' else",
+  "SWAP second step forwards port A from EX1 (its own first step)"),
+ ("a04_no_jn_flag_clear", "rtl/pipeline/backend/cpu_backend.vhd",
+  "      if ex2_jn = '1' then ccr(1) <= '0'; end if;\n", "",
+  "a taken JN does not clear N"),
+ ("a05_squash_keeps_flags", "rtl/pipeline/backend/cpu_backend.vhd",
+  "      if kill_ex1 = '0' then\n        if ex1_en_zn = '1' then",
+  "      if true then\n        if ex1_en_zn = '1' then",
+  "a squashed instruction in EX1 still writes the flags"),
+ ("a06_squash_keeps_ex2", "rtl/pipeline/backend/cpu_backend.vhd",
+  "        ex2_ctrl  <= EMPTY_SLOT;\n        ex2_stack <= '0';\n        ex2_jmp   <= '0';",
+  "        ex2_stack <= '0';\n        ex2_jmp   <= '0';",
+  "a squashed instruction moves on to EX2 and completes"),
+ ("a07_no_shadow_ccr", "rtl/pipeline/backend/cpu_backend.vhd",
+  "      if fsm_push = '1' then\n        shadow_ccr <= ccr;", "      if fsm_push = '1' then\n        null;",
+  "interrupt entry does not save the flags for RTI"),
+ ("a08_store_data_unforwarded", "rtl/pipeline/backend/cpu_backend.vhd",
+  "ex2_y(DATA_WIDTH-1 downto ADDR_WIDTH) <= b_fwd(DATA_WIDTH-1 downto ADDR_WIDTH);",
+  "ex2_y(DATA_WIDTH-1 downto ADDR_WIDTH) <= ex1_b(DATA_WIDTH-1 downto ADDR_WIDTH);",
+  "store data taken from the ID capture, without forwarding"),
+ ("a09_int_rollback", "rtl/fetch/frontend/cpu_frontend.vhd",
+  "                             or id_sw_int_s = '1'\n", "",
+  "hardware interrupt over a pending INT pushes the wrong resume address"),
+ ("a10_push_pc_plus1", "rtl/fetch/frontend/cpu_frontend.vhd",
+  "ram_wdata <= PC_PAD & std_logic_vector(fetch_pc_r);", "ram_wdata <= PC_PAD & std_logic_vector(fetch_pc_r + 1);",
+  "interrupt pushes resume address + 1"),
+ ("a11_pop_address", "rtl/pipeline/backend/cpu_backend.vhd",
+  "(0 => ex2_ctrl.mem_read, others => '0');",
+  "(others => '0');",
+  "POP reads the slot at SP instead of SP+1"),
+ ("a12_pred_target_lost", "rtl/fetch/frontend/cpu_frontend.vhd",
+  "                elsif pred_take_s = '1' then\n                  fetch_pc_r <= pred_target_s;        -- T waits for the port\n", "",
+  "predicted target forgotten when the RAM port is busy"),
+ ("a13_sync_rf_b_ex2", "rtl/pipeline/backend/cpu_backend.vhd",
+  "qb <= ex2_y when fb_next = \"10\" else wb_data;", "qb <= wb_data;",
+  "sync RF capture on port B misses a producer in EX2"),
+ ("a14_sub_carry_in", "rtl/execute/execute_alu.vhd",
+  "carry_in <= is_arith and (is_inc or to_sl(alu_op = ALU_SUB));", "carry_in <= is_arith and is_inc;",
+  "SUB without the +1 carry-in"),
+]
+
+ALL_CASES = ["J1", "J2", "J3", "J4", "J5", "P1_all_29", "P1_spares", "P2_alu_io", "P3_shifts",
+             "P4_branches_squash", "P5_stack_fwd", "P6_interrupts", "P7_out_hold", "P7_warm_reset",
+             "P7_warm_reset_load", "P8_reloc", "P9_seed_20261", "P9_seed_20262", "D04_hand", "D04_pairs",
+             "D05_fetch", "D06_wrong_path", "D07_no_train", "D07_int_predict", "D08_flag_squash",
+             "D09_fwd_priority", "D10_hw_control", "SORT8"]
+FUZZ_RUNS = [f"{seed} dynamic" for seed in range(1, 11)]
+# name, command, the programs (suite) or "<seed> <mode>" runs (fuzz) a complete run reports.
+DETECTORS = [("suite", cases(DYN, *ALL_CASES), ALL_CASES),
+             ("fuzz", [PY, "scripts/cpu/fuzz.py", "--seeds", "1-10", "--profile", "optimized",
+                       "--predictor", "dynamic"], FUZZ_RUNS)]
+DETECTOR_TIMEOUT = 7200
+
+
 def stage(name: str) -> pathlib.Path:
     """Copy the working tree's tracked and unignored files that the checks use."""
     dest = STAGE_ROOT / name
@@ -182,6 +259,8 @@ def rtl_controls(selected: List[str], logs: pathlib.Path) -> List[Tuple[str, str
             trouble = TOOL_TROUBLE.search(out)
             if rc == 0:
                 verdicts.append(("MISSED", f"{' '.join(cmd[2:])} passed"))
+            elif rc != 1:
+                verdicts.append(("ERROR", f"{' '.join(cmd[2:])}: unexpected exit code {rc}"))
             elif trouble:
                 verdicts.append(("ERROR", f"{' '.join(cmd[2:])}: tool trouble ({trouble[0]})"))
             elif diag not in out:
@@ -286,22 +365,262 @@ def checker_controls(logs: pathlib.Path) -> List[Tuple[str, str, str]]:
     return results
 
 
+# --- Audit detectors -------------------------------------------------------
+#
+# A detector's verdict is PASSED, CAUGHT or ERROR. CAUGHT needs positive
+# evidence of a functional mismatch; a nonzero exit alone is never enough.
+
+# A functional diagnostic: a failed check of the bench against the ISA model
+# (CHECK FAILED, including TIMEOUT - processor did not halt), of the branch-event
+# checker (BRANCH CHECK FAILED) or an assertion of the RTL's own invariants.
+FUNCTIONAL = re.compile(r"CHECK FAILED|" + run_suite.RTL_ASSERTION.pattern)
+# A failed run whose diagnostics include one of these did not get as far as
+# testing the design: bench input, profile, image, compiler or launch trouble.
+SETUP_TROUBLE = re.compile(r"CHECK FAILED: (?:tb_cpu_program:|PROFILE ERROR)|zero directives|"
+                           r"the trace has no line 'PROFILE|IMAGE ERROR|CPU_RUN_ERR|LAUNCH_ERROR|"
+                           r"wall-clock timeout|" + TOOL_TROUBLE.pattern)
+# Says the stimulus was not exercised, not that the design misbehaved.
+NOT_EVIDENCE = re.compile(r"required stimulus never fired")
+
+SUITE_ROW = re.compile(r"^  (\S+)\s+(PASS|FAIL) \| cyc=")
+SUITE_DIAG = re.compile(r"^\s+DIAG \[([^\]]+)\]: (.*)$")
+SUITE_SUMMARY = re.compile(r"^SUITE SUMMARY \[[^\]]*\]: (\d+)/(\d+) passed")
+SUITE_RESULT = re.compile(r"^OVERALL RESULT: (PASS|FAIL)\s*$")
+FUZZ_ROW = re.compile(r"^  seed (\d+)\s+(\S+)\s+(PASS|FAIL|TOOL_ERROR)\s+steps=")
+FUZZ_RESULT = re.compile(r"^FUZZ RESULT: (PASS|FAIL) \((\d+)/(\d+) runs passed\)")
+FUZZ_FAILED = re.compile(r"^  FAILED seed (\d+) (\S+): (\S+)\s*$")
+
+Verdict = Tuple[str, str]  # (PASSED | CAUGHT | ERROR, detail)
+
+
+def is_evidence(line: str) -> bool:
+    return bool(FUNCTIONAL.search(line)) and not SETUP_TROUBLE.search(line) and not NOT_EVIDENCE.search(line)
+
+
+def _exit_trouble(rc: Optional[int], out: str) -> Optional[str]:
+    """Why this exit can be neither a pass nor a catch, before reading the output."""
+    if rc is None:
+        return "incomplete run: no exit status"
+    if rc not in (0, 1):
+        return f"unexpected exit code {rc}"
+    trouble = TOOL_TROUBLE.search(out)
+    if trouble:
+        return f"tool trouble ({trouble[0]})"
+    return None
+
+
+def _explain_failures(diags: dict) -> Verdict:
+    """CAUGHT if every failed run has a functional diagnostic and none shows setup trouble."""
+    unexplained = [k for k, lines in diags.items()
+                   if any(SETUP_TROUBLE.search(l) for l in lines) or not any(is_evidence(l) for l in lines)]
+    if unexplained:
+        k = unexplained[0]
+        why = next((l for l in diags[k] if SETUP_TROUBLE.search(l)), diags[k][0] if diags[k] else "no diagnostic")
+        return "ERROR", (f"missing diagnostic: {len(unexplained)} of {len(diags)} failed without a functional "
+                         f"diagnostic ({', '.join(unexplained[:4])}{' ...' if len(unexplained) > 4 else ''}; "
+                         f"{k}: {why.strip()[:110]})")
+    k = next(iter(diags))
+    first = next(l for l in diags[k] if is_evidence(l))
+    return "CAUGHT", f"{len(diags)} failed, each with a functional diagnostic; {k}: {first.strip()[:110]}"
+
+
+def classify_suite(rc: Optional[int], out: str, expected: List[str]) -> Verdict:
+    """Verdict of run_suite.py on the programs in expected."""
+    trouble = _exit_trouble(rc, out)
+    if trouble:
+        return "ERROR", trouble
+    lines = out.splitlines()
+    rows = [m.groups() for m in map(SUITE_ROW.match, lines) if m]
+    summaries = [m.groups() for m in map(SUITE_SUMMARY.match, lines) if m]
+    result = [m[1] for m in map(SUITE_RESULT.match, lines) if m]
+    if len(result) != 1 or len(summaries) != 1:
+        return "ERROR", (f"incomplete run: {len(summaries)} SUITE SUMMARY and {len(result)} OVERALL RESULT "
+                         f"lines, expected one each")
+    status = dict(rows)
+    if len(rows) != len(expected) or set(status) != set(expected):
+        missing = [c for c in expected if c not in status]
+        return "ERROR", (f"incomplete run: {len(rows)} of {len(expected)} programs reported"
+                         + (f", missing {', '.join(missing[:4])}" if missing else ", unexpected or repeated rows"))
+    failed = [c for c in expected if status[c] == "FAIL"]
+    n_pass, n_total = int(summaries[0][0]), int(summaries[0][1])
+    if n_total != len(expected) or n_pass != len(expected) - len(failed):
+        return "ERROR", f"inconsistent run: SUITE SUMMARY {n_pass}/{n_total}, rows show {len(failed)} failed"
+    if rc == 0:
+        if result[0] == "PASS" and not failed:
+            return "PASSED", f"{n_pass}/{n_total} programs passed"
+        return "ERROR", f"inconsistent run: exit 0 with OVERALL RESULT {result[0]} and {len(failed)} failed"
+    if result[0] != "FAIL" or not failed:
+        return "ERROR", f"unexplained failure: exit 1 with OVERALL RESULT {result[0]} and no failed program"
+    diags = {c: [] for c in failed}
+    for m in map(SUITE_DIAG.match, lines):
+        if m and m[1] in diags:
+            diags[m[1]].append(m[2])
+    return _explain_failures(diags)
+
+
+def classify_fuzz(rc: Optional[int], out: str, expected: List[str]) -> Verdict:
+    """Verdict of fuzz.py on the "<seed> <mode>" runs in expected."""
+    trouble = _exit_trouble(rc, out)
+    if trouble:
+        return "ERROR", trouble
+    status, diags, current = {}, {}, None
+    results, failed_list = [], []
+    keys = []
+    for line in out.splitlines():
+        row = FUZZ_ROW.match(line)
+        if row:
+            current = f"{row[1]} {row[2]}"
+            keys.append(current)
+            status[current] = row[3]
+            diags[current] = []
+        elif current and line.startswith("    "):
+            diags[current].append(line)
+        else:
+            current = None
+            m = FUZZ_RESULT.match(line)
+            if m:
+                results.append(m.groups())
+            m = FUZZ_FAILED.match(line)
+            if m:
+                failed_list.append((f"{m[1]} {m[2]}", m[3]))
+    if len(results) != 1:
+        return "ERROR", f"incomplete run: {len(results)} FUZZ RESULT lines, expected one"
+    if len(keys) != len(expected) or set(keys) != set(expected):
+        missing = [k for k in expected if k not in status]
+        return "ERROR", (f"incomplete run: {len(keys)} of {len(expected)} runs reported"
+                         + (f", missing seed {', '.join(missing[:4])}" if missing else ", unexpected or repeated rows"))
+    tool = [k for k in expected if status[k] == "TOOL_ERROR"]
+    if tool:
+        return "ERROR", f"tool trouble: {len(tool)} runs reported TOOL_ERROR (seed {', '.join(tool[:4])})"
+    failed = [k for k in expected if status[k] == "FAIL"]
+    verdict, n_pass, n_total = results[0][0], int(results[0][1]), int(results[0][2])
+    if n_total != len(expected) or n_pass != len(expected) - len(failed) or \
+            sorted(failed_list) != sorted((k, "FAIL") for k in failed):
+        return "ERROR", f"inconsistent run: FUZZ RESULT {n_pass}/{n_total}, rows show {len(failed)} failed"
+    if rc == 0:
+        if verdict == "PASS" and not failed:
+            return "PASSED", f"{n_pass}/{n_total} runs passed"
+        return "ERROR", f"inconsistent run: exit 0 with FUZZ RESULT {verdict} and {len(failed)} failed"
+    if verdict != "FAIL" or not failed:
+        return "ERROR", f"unexplained failure: exit 1 with FUZZ RESULT {verdict} and no failed run"
+    return _explain_failures({f"seed {k}": diags[k] for k in failed})
+
+
+CLASSIFIERS = {"suite": classify_suite, "fuzz": classify_fuzz}
+
+
+def classify(det: str, rc: Optional[int], out: str, expected: List[str]) -> Verdict:
+    return CLASSIFIERS[det](rc, out, expected)
+
+
+def mutant_state(verdicts: List[Tuple[str, str, str]]) -> str:
+    """ERROR if any detector could not give an answer, else CAUGHT if one caught it, else ESCAPED."""
+    states = [v for _, v, _ in verdicts]
+    if "ERROR" in states:
+        return "ERROR"
+    return "CAUGHT" if "CAUGHT" in states else "ESCAPED"
+
+
+def run_detectors(tree: pathlib.Path, name: str, logs: pathlib.Path,
+                  timeout: float = DETECTOR_TIMEOUT) -> List[Tuple[str, Optional[int], str]]:
+    """Run every detector in tree, in parallel: (name, exit code or None, output) each."""
+    # Both detectors start together in the same copy: create their common
+    # output root first, so neither sees the other create it half-way.
+    (tree / "build" / "phase2c").mkdir(parents=True, exist_ok=True)
+    procs = []
+    for det, cmd, _ in DETECTORS:
+        log = logs / f"{name}_{det}.log"
+        f = log.open("w", encoding="utf-8", errors="replace")
+        f.write(" ".join(cmd) + "\n\n")
+        f.flush()
+        try:
+            proc = subprocess.Popen(cmd, cwd=tree, stdout=f, stderr=subprocess.STDOUT, text=True)
+        except OSError as exc:
+            f.write(f"\nLAUNCH_ERROR: {exc}\n")
+            proc = None
+        procs.append((det, proc, f, log))
+    out = []
+    for det, proc, f, log in procs:
+        rc = None
+        if proc is not None:
+            try:
+                rc = proc.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+                f.write(f"\nmutants.py: no exit after {timeout} s, killed\n")
+        f.close()
+        out.append((det, rc, log.read_text(encoding="utf-8", errors="replace")))
+    return out
+
+
+def judge(tree: pathlib.Path, name: str, logs: pathlib.Path) -> List[Tuple[str, str, str]]:
+    """(detector, verdict, detail) of every detector run in tree."""
+    expected = {det: exp for det, _, exp in DETECTORS}
+    verdicts = []
+    for det, rc, out in run_detectors(tree, name, logs):
+        verdict, detail = classify(det, rc, out, expected[det])
+        verdicts.append((det, verdict, f"exit {rc}: {detail}" if verdict == "ERROR" else detail))
+    return verdicts
+
+
+def audit_controls(selected: List[str], logs: pathlib.Path) -> List[Tuple[str, str, str]]:
+    """Run every audit mutant against both detectors, in parallel."""
+    results: List[Tuple[str, str, str]] = []
+    control = judge(stage("a00_control"), "a00_control", logs)
+    bad = [f"{d}: {v} ({detail})" for d, v, detail in control if v != "PASSED"]
+    results.append(("a00_control", "ERROR" if bad else "PASS",
+                    "unmutated copy did not pass: " + "; ".join(bad) if bad else
+                    "unmutated copy passed: " + "; ".join(f"{d}: {detail}" for d, _, detail in control)))
+    if bad:
+        return results
+    for name, rel, old, new, what in AUDIT_MUTANTS:
+        if selected and name not in selected:
+            continue
+        tree = stage(name)
+        err = mutate(tree, rel, old, new)
+        if err:
+            results.append((name, "ERROR", err))
+            continue
+        verdicts = judge(tree, name, logs)
+        results.append((name, mutant_state(verdicts),
+                        f"{what}; " + "; ".join(f"{d}: {v} ({detail})" for d, v, detail in verdicts)))
+    return results
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--only", action="append", default=[], help="run only these mutants (repeatable)")
     parser.add_argument("--no-checkers", action="store_true", help="skip the checker controls")
     parser.add_argument("--list", action="store_true")
+    parser.add_argument("--audit", action="store_true",
+                        help="run the audit mutants against the suite and the randomized programs")
     args = parser.parse_args()
     if args.list:
         for m in MUTANTS:
             print(f"{m[0]:<28} {m[1]}: {m[5]}")
+        for m in AUDIT_MUTANTS:
+            print(f"{m[0]:<28} {m[1]}: {m[4]} (--audit)")
         return 0
-    unknown = set(args.only) - {m[0] for m in MUTANTS}
+    unknown = set(args.only) - {m[0] for m in MUTANTS} - {m[0] for m in AUDIT_MUTANTS}
     if unknown:
         print(f"ERROR: unknown mutant(s) {sorted(unknown)}", file=sys.stderr)
         return 2
     STAGE_ROOT.mkdir(parents=True, exist_ok=True)
     logs = run_program.allocate_fresh_run_dir(run_program.DEDICATED_OUTPUT_ROOT / "mutants", "logs")
+    if args.audit:
+        results = audit_controls(args.only, logs)
+        width = max(len(r[0]) for r in results)
+        for name, state, detail in results:
+            print(f"{name:<{width}}  {state:<7} {detail}")
+        n_caught = sum(r[1] == "CAUGHT" for r in results)
+        n_error = sum(r[1] == "ERROR" for r in results)
+        n_escaped = sum(r[1] == "ESCAPED" for r in results)
+        bad = [r for r in results if r[1] not in ("CAUGHT", "PASS")]
+        print(f"LOGS: {logs}")
+        print(f"AUDIT RESULT: {'PASS' if not bad else 'FAIL'} ({n_caught}/{len(results) - 1} caught, "
+              f"{n_escaped} escaped, {n_error} errors)")
+        return 0 if not bad else 1
     results = rtl_controls(args.only, logs)
     if not args.no_checkers and not args.only:
         results += checker_controls(logs)
