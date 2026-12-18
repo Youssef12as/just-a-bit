@@ -95,14 +95,25 @@ class SimResult:
     rets: int = 0
     redirects: int = 0
     op_counts: Dict[int, int] = field(default_factory=dict)
+    # Phase 2D: every executed JZ/JN/JC in program order, as (header PC, taken).
+    branches: List[Tuple[int, int]] = field(default_factory=list)
 
 
 def simulate_image(
     words: List[int],
     in_values: Optional[List[int]] = None,
     max_steps: int = 10000,
+    hw_after: Optional[List[Tuple[int, int]]] = None,
 ) -> SimResult:
-    """Execute a 4096-word image sequentially under the locked ISA spec."""
+    """Execute a 4096-word image sequentially under the locked ISA spec.
+
+    hw_after lists (pc, n): right after the n-th execution of the instruction
+    at pc, a hardware interrupt is taken like INT but through M[1]: the next
+    PC is pushed, the flags are saved for RTI, SP decrements. Use it for a
+    program whose stimulus raises INTR.IN while that instruction issues; the
+    processor then completes it and enters the ISR before its successor."""
+    hw_points = {(p & MASK12, k) for p, k in (hw_after or [])}
+    exec_counts: Dict[int, int] = {}
     mem = list(words)
     regs: Dict[int, int] = {}
     sp = 0xFFF
@@ -124,6 +135,7 @@ def simulate_image(
     rets = 0
     redirects = 0
     op_counts: Dict[int, int] = {}
+    branches: List[Tuple[int, int]] = []
     halted = False
     steps = 0
 
@@ -144,6 +156,8 @@ def simulate_image(
         n = 1 if (v & 0x80000000) != 0 else 0
 
     while steps < max_steps:
+        this_pc = pc
+        exec_counts[this_pc] = exec_counts.get(this_pc, 0) + 1
         w1 = mem[pc]
         op = (w1 >> 27) & 0x1F
         rd = (w1 >> 24) & 0x7
@@ -297,6 +311,7 @@ def simulate_image(
         elif op == OPC_JZ:
             taken = (z == 1)
             z = 0
+            branches.append((pc, 1 if taken else 0))
             if taken:
                 pc = imm16 & MASK12
                 redirects += 1
@@ -305,6 +320,7 @@ def simulate_image(
         elif op == OPC_JN:
             taken = (n == 1)
             n = 0
+            branches.append((pc, 1 if taken else 0))
             if taken:
                 pc = imm16 & MASK12
                 redirects += 1
@@ -313,6 +329,7 @@ def simulate_image(
         elif op == OPC_JC:
             taken = (c == 1)
             c = 0
+            branches.append((pc, 1 if taken else 0))
             if taken:
                 pc = imm16 & MASK12
                 redirects += 1
@@ -330,6 +347,14 @@ def simulate_image(
         else:
             raise RuntimeError(f"Unhandled opcode 0x{op:02X}")
 
+        if (this_pc, exec_counts[this_pc]) in hw_points and not halted:
+            mem[sp] = pc
+            mem_writes.append((sp, pc))
+            sp = (sp - 1) & MASK12
+            sh_z, sh_n, sh_c = z, n, c
+            pushes += 1
+            pc = mem[1] & MASK12
+
     return SimResult(
         halted=halted,
         steps=steps,
@@ -344,7 +369,27 @@ def simulate_image(
         rets=rets,
         redirects=redirects,
         op_counts=op_counts,
+        branches=branches,
     )
+
+
+def branch_events(branches: List[Tuple[int, int]], dynamic: bool) -> List[Tuple[int, int, int]]:
+    """Expected (pc, pred, actual) of each conditional branch, docs/phases/02D/interface.md.
+
+    Static predicts not taken. Dynamic: eight 2-bit counters reset to 01, index
+    P mod 8, predict taken in 10/11, saturating update toward the outcome. The
+    model trains each branch before the next one looks up. That holds for the
+    hardware unless a branch issues while an older branch with the same index
+    is still in EX1 or EX2; programs that use this model must avoid that.
+    """
+    table = [1] * 8
+    events = []
+    for pc, taken in branches:
+        entry = pc % 8
+        pred = 1 if (dynamic and table[entry] >= 2) else 0
+        events.append((pc, pred, taken))
+        table[entry] = min(3, table[entry] + 1) if taken else max(0, table[entry] - 1)
+    return events
 
 
 def _xorshift32(x: int) -> int:

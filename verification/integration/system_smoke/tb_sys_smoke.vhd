@@ -10,6 +10,12 @@
 -- it. Every observed event must match the next entry of the expected list,
 -- which was worked out by hand from the program. Missing, extra and reordered
 -- events all fail. Within one cycle the order is oldest stage first.
+--
+-- The three build generics go to both copies. Before the run the bench reads
+-- the generic of every unit that uses one, in both copies, and fails unless it
+-- equals the requested value: the profile reached the units, through processor
+-- as well. The programs resolve each conditional branch once, so a dynamic
+-- build shows the same events as a static one (first visit predicts sequential).
 -------------------------------------------------------------------------------
 library ieee;
 use ieee.std_logic_1164.all;
@@ -25,7 +31,10 @@ entity tb_sys_smoke is
   generic (
     TEST        : string  := "tb_sys_j1";
     PROGRAM     : string  := "j1";
-    RESET_SWEEP : boolean := false
+    RESET_SWEEP : boolean := false;
+    ENABLE_DYNAMIC_PREDICTOR : boolean := false;
+    USE_SYNC_RF              : boolean := false;
+    USE_DSP_SHIFT            : boolean := false
   );
 end entity tb_sys_smoke;
 
@@ -122,11 +131,14 @@ architecture sim of tb_sys_smoke is
 begin
 
   dut : entity work.cpu_system
-    generic map (SIM_LOAD => true)
+    generic map (SIM_LOAD => true, ENABLE_DYNAMIC_PREDICTOR => ENABLE_DYNAMIC_PREDICTOR,
+                 USE_SYNC_RF => USE_SYNC_RF, USE_DSP_SHIFT => USE_DSP_SHIFT)
     port map (clk => clk, rst => rst, hwint => hwint, in_port => in_port, out_port => out_dut,
               preload => preload, pa => pa, pd => pd);
 
   wrap : entity work.processor
+    generic map (ENABLE_DYNAMIC_PREDICTOR => ENABLE_DYNAMIC_PREDICTOR,
+                 USE_SYNC_RF => USE_SYNC_RF, USE_DSP_SHIFT => USE_DSP_SHIFT)
     port map (clk => clk, rst => rst, hwint => hwint, in_port => in_port, out_port => out_wrap);
 
   main : process
@@ -165,6 +177,17 @@ begin
     alias w_ram_wd   is << signal wrap.u_system.ram_wdata : word_t >>;
     alias w_halted   is << signal wrap.u_system.halted    : std_logic >>;
     alias w_sp       is << signal wrap.u_system.sp_addr   : addr_t >>;
+    -- The generic each unit was elaborated with, in both copies.
+    alias d_fe_dyn   is << constant dut.cpu_frontend_i.ENABLE_DYNAMIC_PREDICTOR : boolean >>;
+    alias d_be_dyn   is << constant dut.cpu_backend_i.ENABLE_DYNAMIC_PREDICTOR  : boolean >>;
+    alias d_be_sync  is << constant dut.cpu_backend_i.USE_SYNC_RF               : boolean >>;
+    alias d_rf_sync  is << constant dut.cpu_backend_i.u_rf.SYNC_READ            : boolean >>;
+    alias d_alu_dsp  is << constant dut.cpu_backend_i.u_alu.USE_DSP_SHIFT       : boolean >>;
+    alias w_fe_dyn   is << constant wrap.u_system.cpu_frontend_i.ENABLE_DYNAMIC_PREDICTOR : boolean >>;
+    alias w_be_dyn   is << constant wrap.u_system.cpu_backend_i.ENABLE_DYNAMIC_PREDICTOR  : boolean >>;
+    alias w_be_sync  is << constant wrap.u_system.cpu_backend_i.USE_SYNC_RF               : boolean >>;
+    alias w_rf_sync  is << constant wrap.u_system.cpu_backend_i.u_rf.SYNC_READ            : boolean >>;
+    alias w_alu_dsp  is << constant wrap.u_system.cpu_backend_i.u_alu.USE_DSP_SHIFT       : boolean >>;
 
     constant EXPECTED : events_t := expected_events;
     constant REGS     : regs_t   := expected_regs;
@@ -356,6 +379,16 @@ begin
 
     variable run_length : natural;
   begin
+    check(d_fe_dyn = ENABLE_DYNAMIC_PREDICTOR and d_be_dyn = ENABLE_DYNAMIC_PREDICTOR and
+          w_fe_dyn = ENABLE_DYNAMIC_PREDICTOR and w_be_dyn = ENABLE_DYNAMIC_PREDICTOR,
+          "ENABLE_DYNAMIC_PREDICTOR did not reach the frontend and backend of both copies");
+    check(d_be_sync = USE_SYNC_RF and d_rf_sync = USE_SYNC_RF and
+          w_be_sync = USE_SYNC_RF and w_rf_sync = USE_SYNC_RF,
+          "USE_SYNC_RF did not reach the backend and register file of both copies");
+    check(d_alu_dsp = USE_DSP_SHIFT and w_alu_dsp = USE_DSP_SHIFT,
+          "USE_DSP_SHIFT did not reach the ALU of both copies");
+    report TEST & ": PROFILE dynamic=" & boolean'image(w_fe_dyn) & " sync_rf=" & boolean'image(w_rf_sync) &
+           " dsp_shift=" & boolean'image(w_alu_dsp) & " (read from the elaborated units)" severity note;
     read_image("program.mem", image, ok, bad, msg);
     if not ok then
       report "program.mem line " & integer'image(bad) & ": " & msg.all severity failure;

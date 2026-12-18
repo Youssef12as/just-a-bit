@@ -14,6 +14,11 @@ use work.cpu_types_pkg.all;
 use work.isa_pkg.all;
 
 entity execute_alu is
+  -- Declared so that cpu_backend's generic map also binds this candidate (Phase 2D).
+  -- The candidate has one shifter of its own and refuses true below.
+  generic (
+    USE_DSP_SHIFT : boolean := false
+  );
   port (
     a_fwd      : in  word_t;
     b_fwd      : in  word_t;
@@ -55,6 +60,10 @@ architecture rtl of execute_alu is
   signal product               : unsigned(63 downto 0);
 
 begin
+
+  assert not USE_DSP_SHIFT
+    report "legacy execute_alu candidate: USE_DSP_SHIFT selects the production DSP shifter, not this file"
+    severity failure;
 
   is_arith   <= to_sl(alu_op = ALU_ADD or alu_op = ALU_SUB);
   is_shift   <= to_sl(alu_op = ALU_SHR or alu_op = ALU_SHL);

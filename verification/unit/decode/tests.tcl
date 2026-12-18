@@ -41,3 +41,12 @@ runner::test tb_dm_decode_datapath -limit {10 us} -sources {
     verification/unit/common/tb_util_pkg.vhd
     verification/unit/decode/tb_dm_decode_datapath.vhd
 }
+
+# Phase 2D D02: the register file with the synchronous read (USE_SYNC_RF).
+runner::test tb_dm_register_file_sync -limit {1 ms} -sources {
+    rtl/common/cpu_types_pkg.vhd
+    rtl/decode/register_file.vhd
+    verification/unit/common/tb_util_pkg.vhd
+    verification/unit/execute/ex_ref_pkg.vhd
+    verification/unit/decode/tb_dm_register_file_sync.vhd
+}

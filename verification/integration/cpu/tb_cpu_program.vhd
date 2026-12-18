@@ -10,6 +10,24 @@
 -- observation mode when EXPECT_FILE is empty).
 --
 -- No CPU logic is duplicated here. No production ports are modified.
+--
+-- Phase 2D additions (docs/phases/02D/interface.md, optimization.md):
+--   * ENABLE_DYNAMIC_PREDICTOR, USE_SYNC_RF and USE_DSP_SHIFT go to the DUT.
+--     The bench reads back the generic of every unit that uses one and fails
+--     unless it matches, then logs a PROFILE line.
+--   * BP: one line per live conditional branch resolving in EX2 (bp_valid),
+--     with its header PC, saved decision, outcome and miss. The bench checks
+--     each one on its own: the word at P is JZ, JN or JC, the outcome follows
+--     the CCR before the edge, a static build never predicts taken, and the
+--     redirect happens exactly on a miss, to T if taken and to P+2 if not.
+--   * PREDICT: an issue that carries a taken prediction. The fetch address of
+--     that cycle must be T = Word 2 (11:0), and the line shows the grant.
+--   * REDIRECTS n means, in a dynamic build, unconditional redirects plus
+--     conditional branches resolved taken: the count a static build redirects.
+--   * Statistics in SUMMARY: halt_cycles (cycles from the first active edge to
+--     the first halted cycle, after older writes drained), retired (each
+--     instruction that reached WB, SWAP once, plus each software INT entry,
+--     plus the HLT that halted), cond, correct, misses, uncond_redirs.
 -------------------------------------------------------------------------------
 library ieee;
 use ieee.std_logic_1164.all;
@@ -32,7 +50,10 @@ entity tb_cpu_program is
     QUIET_AFTER_HALT   : natural  := 12;
     REQUIRE_HALT       : boolean  := true;
     STOP_ON_HALT       : boolean  := true;
-    REQUIRE_STIM_FIRED : boolean  := true
+    REQUIRE_STIM_FIRED : boolean  := true;
+    ENABLE_DYNAMIC_PREDICTOR : boolean := false;
+    USE_SYNC_RF              : boolean := false;
+    USE_DSP_SHIFT            : boolean := false
   );
 end entity tb_cpu_program;
 
@@ -215,7 +236,8 @@ begin
   clk <= not clk after CLK_PERIOD / 2 when not sim_done else '0';
 
   dut : entity work.cpu_system
-    generic map (SIM_LOAD => true)
+    generic map (SIM_LOAD => true, ENABLE_DYNAMIC_PREDICTOR => ENABLE_DYNAMIC_PREDICTOR,
+                 USE_SYNC_RF => USE_SYNC_RF, USE_DSP_SHIFT => USE_DSP_SHIFT)
     port map (
       clk      => clk,
       rst      => rst,
@@ -226,6 +248,45 @@ begin
       pa       => pa,
       pd       => pd
     );
+
+  -- Dynamic build only: a model of the eight counters, trained from the BP
+  -- probe (bp_valid, bp_pc, bp_actual) and reset with rst, is compared with
+  -- the whole table after every edge. Any change the probe does not explain,
+  -- such as training by JMP, CALL, RET, RTI, an interrupt, opcode 1B or a
+  -- squashed branch, fails here at once, even on an entry never read again.
+  g_bp_mirror : if ENABLE_DYNAMIC_PREDICTOR generate
+    bp_mirror_proc : process
+      alias dut_table is
+        << signal .tb_cpu_program.dut.cpu_frontend_i.g_dynamic.u_bp.table : bp_table_t >>;
+      alias m_valid  is << signal .tb_cpu_program.dut.bp_valid  : std_logic >>;
+      alias m_actual is << signal .tb_cpu_program.dut.bp_actual : std_logic >>;
+      alias m_pc     is << signal .tb_cpu_program.dut.bp_pc     : addr_t >>;
+      variable mirror : bp_table_t := (others => "01");
+      variable i      : natural;
+      variable e      : unsigned(1 downto 0);
+      variable edges  : natural := 0;
+    begin
+      wait until rising_edge(clk);           -- every signal still pre-edge here
+      if rst = '1' then
+        mirror := (others => "01");
+      elsif m_valid = '1' then
+        i := to_integer(unsigned(m_pc(2 downto 0)));
+        e := unsigned(mirror(i));
+        if m_actual = '1' and e /= "11" then
+          mirror(i) := std_logic_vector(e + 1);
+        elsif m_actual = '0' and e /= "00" then
+          mirror(i) := std_logic_vector(e - 1);
+        end if;
+      end if;
+      wait for 1 ns;
+      edges := edges + 1;
+      for k in 0 to 7 loop
+        check(dut_table(k) = mirror(k),
+              TEST_NAME & " edge " & integer'image(edges) & ": predictor entry " & integer'image(k) &
+              " is " & to_string(dut_table(k)) & ", the BP events give " & to_string(mirror(k)));
+      end loop;
+    end process bp_mirror_proc;
+  end generate g_bp_mirror;
 
   main_proc : process
     -- External names probing actual internal signals (per docs/phases/02C/interface.md)
@@ -276,6 +337,20 @@ begin
     alias p_id_sw_int      is << signal .tb_cpu_program.dut.cpu_frontend_i.id_sw_int_s : std_logic >>;
     alias p_sw_pending     is << signal .tb_cpu_program.dut.cpu_frontend_i.sw_pending_r : std_logic >>;
     alias p_hw_req         is << signal .tb_cpu_program.dut.cpu_frontend_i.hw_req_s : std_logic >>;
+    -- Phase 2D trace probes and generics
+    alias p_bp_valid       is << signal .tb_cpu_program.dut.bp_valid  : std_logic >>;
+    alias p_bp_pred        is << signal .tb_cpu_program.dut.bp_pred   : std_logic >>;
+    alias p_bp_actual      is << signal .tb_cpu_program.dut.bp_actual : std_logic >>;
+    alias p_bp_miss        is << signal .tb_cpu_program.dut.bp_miss   : std_logic >>;
+    alias p_bp_pc          is << signal .tb_cpu_program.dut.bp_pc     : addr_t >>;
+    alias p_id_pred        is << signal .tb_cpu_program.dut.id_pred   : std_logic >>;
+    alias p_wb_live        is << signal .tb_cpu_program.dut.cpu_backend_i.wb_live : std_logic >>;
+    alias p_push_sw        is << signal .tb_cpu_program.dut.cpu_frontend_i.push_sw_s : std_logic >>;
+    alias g_fe_dyn  is << constant .tb_cpu_program.dut.cpu_frontend_i.ENABLE_DYNAMIC_PREDICTOR : boolean >>;
+    alias g_be_dyn  is << constant .tb_cpu_program.dut.cpu_backend_i.ENABLE_DYNAMIC_PREDICTOR  : boolean >>;
+    alias g_be_sync is << constant .tb_cpu_program.dut.cpu_backend_i.USE_SYNC_RF               : boolean >>;
+    alias g_rf_sync is << constant .tb_cpu_program.dut.cpu_backend_i.u_rf.SYNC_READ            : boolean >>;
+    alias g_alu_dsp is << constant .tb_cpu_program.dut.cpu_backend_i.u_alu.USE_DSP_SHIFT       : boolean >>;
 
     -- Image state
     variable img          : image_t;
@@ -355,6 +430,31 @@ begin
     variable mem_wr_seen_cnt : natural := 0;
     variable wb_load_seen    : natural := 0;
     variable trace_cyc       : natural := 0;
+
+    -- Phase 2D prediction and statistics
+    variable obs_cond        : natural := 0;
+    variable obs_correct     : natural := 0;
+    variable obs_misses      : natural := 0;
+    variable obs_cond_taken  : natural := 0;
+    variable obs_uncond      : natural := 0;
+    variable obs_predicts    : natural := 0;
+    variable obs_retired     : natural := 0;
+    variable halt_cyc        : integer := -1;
+    variable step1_pipe      : std_logic_vector(1 to 4) := (others => '0');  -- SWAP step 1 issued 1..4 edges ago
+    variable bp_word         : word_t;
+    variable bp_op           : std_logic_vector(4 downto 0);
+    variable bp_target       : addr_t;
+    variable bp_fall         : addr_t;
+    variable want_actual     : std_logic;
+    variable s_ccr           : std_logic_vector(2 downto 0);
+    variable s_bp_valid      : std_logic;
+    variable s_bp_pred       : std_logic;
+    variable s_bp_actual     : std_logic;
+    variable s_bp_miss       : std_logic;
+    variable s_bp_pc         : addr_t;
+    variable s_id_pred       : std_logic;
+    variable s_wb_live       : std_logic;
+    variable s_push_sw       : std_logic;
 
     -- Strict Word 2 replay state (tied to surviving header + Word 2 address + retry grant)
     variable w2_track_active  : boolean  := false;
@@ -619,6 +719,15 @@ begin
       check(f_stat = open_ok, "tb_cpu_program: cannot open TRACE_FILE '" & TRACE_FILE & "'");
     end if;
 
+    -- 0. The profile must have reached every unit that uses a generic.
+    check(g_fe_dyn = ENABLE_DYNAMIC_PREDICTOR and g_be_dyn = ENABLE_DYNAMIC_PREDICTOR,
+          "PROFILE ERROR: ENABLE_DYNAMIC_PREDICTOR did not reach the frontend and backend");
+    check(g_be_sync = USE_SYNC_RF and g_rf_sync = USE_SYNC_RF,
+          "PROFILE ERROR: USE_SYNC_RF did not reach the backend and register file");
+    check(g_alu_dsp = USE_DSP_SHIFT, "PROFILE ERROR: USE_DSP_SHIFT did not reach the ALU");
+    log_line("PROFILE dynamic=" & boolean'image(g_fe_dyn) & " sync_rf=" & boolean'image(g_rf_sync) &
+             " dsp_shift=" & boolean'image(g_alu_dsp));
+
     -- 1. Load & strictly validate 4096-word memory image via shared mem_image_pkg
     read_image(IMAGE_FILE, img, img_ok, bad_line, err_msg);
     if not img_ok then
@@ -803,6 +912,15 @@ begin
       s_sp_addr        := p_sp_addr;
       s_halted         := p_halted;
       s_in_isr         := p_in_isr;
+      s_ccr            := p_ccr;
+      s_bp_valid       := p_bp_valid;
+      s_bp_pred        := p_bp_pred;
+      s_bp_actual      := p_bp_actual;
+      s_bp_miss        := p_bp_miss;
+      s_bp_pc          := p_bp_pc;
+      s_id_pred        := p_id_pred;
+      s_wb_live        := p_wb_live;
+      s_push_sw        := p_push_sw;
 
       if s_in_isr = '1' and s_rst = '0' then
         isr_cyc_cnt := isr_cyc_cnt + 1;
@@ -989,6 +1107,72 @@ begin
           obs_redirs := obs_redirs + 1;
           log_line("CYC " & integer'image(cyc) & " REDIRECT target=" & to_hstring(s_branch_pc));
         end if;
+
+        -- Phase 2D: a taken prediction issues with its branch and steers this fetch to T.
+        if s_id_pred = '1' then
+          check(ENABLE_DYNAMIC_PREDICTOR, TEST_NAME & " cyc=" & integer'image(cyc) & ": prediction in a static build");
+          check(s_issue = '1' and s_two_word = '1',
+                TEST_NAME & " cyc=" & integer'image(cyc) & ": prediction without the issue of a two-word header");
+          check(s_fetch_addr = p_ram_q(11 downto 0),
+                TEST_NAME & " cyc=" & integer'image(cyc) & ": predicted taken but fetch_addr=" &
+                to_hstring(s_fetch_addr) & " is not T=" & to_hstring(p_ram_q(11 downto 0)));
+          check(s_fetch_grant = '0' or s_ram_addr = p_ram_q(11 downto 0),
+                TEST_NAME & " cyc=" & integer'image(cyc) & ": granted fetch did not request T");
+          obs_predicts := obs_predicts + 1;
+          log_line("CYC " & integer'image(cyc) & " PREDICT pc=" &
+                   to_hstring(std_logic_vector(unsigned(s_id_next_pc) - 2)) &
+                   " target=" & to_hstring(p_ram_q(11 downto 0)) & " grant=" & std_logic'image(s_fetch_grant) &
+                   " ram_addr=" & to_hstring(s_ram_addr));
+        end if;
+
+        -- Phase 2D: the live conditional branch in EX2, checked against the image and the CCR.
+        if s_bp_valid = '1' then
+          bp_word   := obs_ram(to_integer(unsigned(s_bp_pc)));
+          bp_op     := bp_word(31 downto 27);
+          bp_target := obs_ram(to_integer(unsigned(s_bp_pc) + 1) mod 4096)(11 downto 0);
+          bp_fall   := std_logic_vector(unsigned(s_bp_pc) + 2);
+          check(bp_op = OPC_JZ or bp_op = OPC_JN or bp_op = OPC_JC,
+                TEST_NAME & " cyc=" & integer'image(cyc) & ": BP event at pc=" & to_hstring(s_bp_pc) &
+                " whose word " & to_hstring(bp_word) & " is not JZ/JN/JC");
+          if bp_op = OPC_JZ then    want_actual := s_ccr(0);
+          elsif bp_op = OPC_JN then want_actual := s_ccr(1);
+          else                      want_actual := s_ccr(2);
+          end if;
+          check(s_bp_actual = want_actual,
+                TEST_NAME & " cyc=" & integer'image(cyc) & ": BP outcome does not follow the CCR at pc=" &
+                to_hstring(s_bp_pc));
+          check(ENABLE_DYNAMIC_PREDICTOR or s_bp_pred = '0',
+                TEST_NAME & " cyc=" & integer'image(cyc) & ": static build predicted taken");
+          check(s_bp_miss = (s_bp_pred xor s_bp_actual) and s_branch_redir = s_bp_miss,
+                TEST_NAME & " cyc=" & integer'image(cyc) & ": redirect is not exactly the miss at pc=" &
+                to_hstring(s_bp_pc));
+          if s_branch_redir = '1' and s_bp_actual = '1' then
+            check_equal(s_branch_pc, bp_target, TEST_NAME & " cyc=" & integer'image(cyc) & ": taken miss target");
+          elsif s_branch_redir = '1' then
+            check_equal(s_branch_pc, bp_fall, TEST_NAME & " cyc=" & integer'image(cyc) & ": not-taken miss target");
+          end if;
+          obs_cond := obs_cond + 1;
+          if s_bp_actual = '1' then obs_cond_taken := obs_cond_taken + 1; end if;
+          if s_bp_miss = '1' then obs_misses := obs_misses + 1; else obs_correct := obs_correct + 1; end if;
+          log_line("CYC " & integer'image(cyc) & " BP pc=" & to_hstring(s_bp_pc) &
+                   " pred=" & std_logic'image(s_bp_pred) & " actual=" & std_logic'image(s_bp_actual) &
+                   " miss=" & std_logic'image(s_bp_miss));
+        elsif s_branch_redir = '1' then
+          obs_uncond := obs_uncond + 1;
+        end if;
+
+        -- Retirement: each WB slot, except the second step of a SWAP.
+        if s_wb_live = '1' and step1_pipe(4) = '0' then
+          obs_retired := obs_retired + 1;
+        end if;
+        if s_fsm_push = '1' and s_push_sw = '1' then
+          obs_retired := obs_retired + 1;      -- a software INT never issues
+        end if;
+      end if;
+      if s_rst = '1' then
+        step1_pipe := (others => '0');
+      else
+        step1_pipe := (s_issue and s_is_swap and s_swap_step) & step1_pipe(1 to 3);
       end if;
 
       -- Advance clock edge and check post-edge registered OUT retention!
@@ -1014,6 +1198,8 @@ begin
           if not obs_halted then
             obs_halted := true;
             quiet_cnt  := 0;
+            halt_cyc   := cyc + 1;
+            obs_retired := obs_retired + 1;    -- the HLT itself
             log_line("CYC " & integer'image(cyc) & " HALTED sp=" & to_hstring(p_sp_addr) &
                      " ccr=" & to_string(p_ccr) & " out_port=" & to_hstring(out_port));
           else
@@ -1056,7 +1242,15 @@ begin
              " stolen_port=" & integer'image(obs_stolen_port) &
              " sp=" & to_hstring(p_sp_addr) &
              " ccr=" & to_string(p_ccr) &
-             " out_port=" & to_hstring(out_port));
+             " out_port=" & to_hstring(out_port) &
+             " halt_cycles=" & integer'image(halt_cyc) &
+             " retired=" & integer'image(obs_retired) &
+             " cond=" & integer'image(obs_cond) &
+             " correct=" & integer'image(obs_correct) &
+             " misses=" & integer'image(obs_misses) &
+             " cond_taken=" & integer'image(obs_cond_taken) &
+             " uncond_redirs=" & integer'image(obs_uncond) &
+             " predicts=" & integer'image(obs_predicts));
 
     -- Log any unfired stimuli before closing trace file so diagnostics are always flushed
     if STIM_FILE'length > 0 then
@@ -1146,11 +1340,19 @@ begin
       if check_rets then
         check_equal(obs_rets, exp_rets, TEST_NAME & ": RET count mismatch");
       end if;
+      -- A static build redirects for every taken branch. A dynamic one is held to
+      -- the same count of unconditional redirects plus conditionals resolved taken.
+      check_equal(obs_redirs, obs_uncond + obs_misses, TEST_NAME & ": redirects other than misses and jumps");
       if check_redirs then
-        check_equal(obs_redirs, exp_redirs, TEST_NAME & ": redirect count mismatch");
+        if ENABLE_DYNAMIC_PREDICTOR then
+          check_equal(obs_uncond + obs_cond_taken, exp_redirs,
+                      TEST_NAME & ": redirect count mismatch (jumps + conditionals taken)");
+        else
+          check_equal(obs_redirs, exp_redirs, TEST_NAME & ": redirect count mismatch");
+        end if;
       end if;
       if min_redirs > 0 then
-        check(obs_redirs >= min_redirs, TEST_NAME & ": redirect count below minimum");
+        check(obs_uncond + obs_cond_taken >= min_redirs, TEST_NAME & ": redirect count below minimum");
       end if;
       if req_load_stall then
         check(obs_load_stalls > 0, TEST_NAME & ": expected load_stall > 0");

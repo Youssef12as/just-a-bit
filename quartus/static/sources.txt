@@ -11,5 +11,6 @@ rtl/memory/effective_address.vhd
 rtl/memory/stack_pointer.vhd
 rtl/memory/unified_ram.vhd
 rtl/pipeline/backend/cpu_backend.vhd
+rtl/fetch/branch_predictor.vhd
 rtl/fetch/frontend/cpu_frontend.vhd
 rtl/top/processor.vhd

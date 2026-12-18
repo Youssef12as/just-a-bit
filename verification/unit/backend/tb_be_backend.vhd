@@ -41,7 +41,10 @@ entity tb_be_backend is
     TEST   : string   := "tb_be_directed";
     SUITE  : string   := "directed";
     SEED   : positive := 20261;
-    CYCLES : positive := 15000      -- random suite only
+    CYCLES : positive := 15000;     -- random suite only
+    -- Phase 2D build generics. The bench is static: no prediction input.
+    USE_SYNC_RF   : boolean := false;
+    USE_DSP_SHIFT : boolean := false
   );
 end entity tb_be_backend;
 
@@ -71,6 +74,7 @@ architecture sim of tb_be_backend is
 begin
 
   dut : entity work.cpu_backend
+    generic map (USE_SYNC_RF => USE_SYNC_RF, USE_DSP_SHIFT => USE_DSP_SHIFT)
     port map (clk => clk, rst => rst, in_port => in_port, ram_q => ram_q, out_port => out_port,
               out_we => out_we, id_valid => id_valid, id_header => id_header, id_imm => id_imm,
               id_next_pc => id_next_pc, swap_step => swap_step, issue => issue, fsm_push => fsm_push,
@@ -95,6 +99,8 @@ begin
     alias p_wb_d  is << signal dut.wb_data : std_logic_vector(31 downto 0) >>;
     alias p_fa    is << signal dut.fa_next : std_logic_vector(1 downto 0) >>;
     alias p_fb    is << signal dut.fb_next : std_logic_vector(1 downto 0) >>;
+    alias g_sync  is << constant dut.u_rf.SYNC_READ      : boolean >>;
+    alias g_dsp   is << constant dut.u_alu.USE_DSP_SHIFT : boolean >>;
 
     ---------------------------------------------------------------------------
     -- Opcodes as numbers, from the table in docs/architecture/01 section 3
@@ -1318,6 +1324,9 @@ begin
 
     variable counts : line;
   begin
+    check(g_sync = USE_SYNC_RF and g_dsp = USE_DSP_SHIFT,
+          "the register file or ALU was not elaborated with the requested generic");
+    report TEST & ": PROFILE sync_rf=" & boolean'image(g_sync) & " dsp_shift=" & boolean'image(g_dsp);
     rnd.seed(SEED);
 
     -- Initialize the RAM and the reference through the shared port in reset.

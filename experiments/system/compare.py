@@ -6,11 +6,18 @@
     python experiments/system/compare.py sim [VARIANT ...] [--peer REF]
     python experiments/system/compare.py fit [VARIANT ...] [--seeds 1,2,3]
 
-A variant is the production tree with the edits named in variants.py, for
+A variant is the Phase 2C tree with the edits named in variants.py, for
 example rf_sync+dsp_mult. Each one is staged as a complete copy under
 build/experiments/system/<variant>/tree. The regression and the Quartus build
-then run unchanged inside that copy, so a variant differs from production only
+then run unchanged inside that copy, so a variant differs from its base only
 by its edits.
+
+The edits are text substitutions written against the Phase 2C sources, so the
+copy comes from the pinned revision BASE (git archive), not from the working
+tree: the Phase 2D production sources carry the selected deltas behind
+generics and would no longer match. Replacement files (the execute
+candidates) come from the same revision. --base REF picks another revision;
+--base worktree copies the working tree as before Phase 2D.
 
 stage   prints the path of the copy. Use its files for any other test.
 faults  injects the defects in variants.py and checks which test fails first.
@@ -45,6 +52,10 @@ import build as quartus_build  # noqa: E402
 # the default build (logic, seed 1: 614 ALMs). One thread does not (619 ALMs).
 THREADS = ["NUM_PARALLEL_PROCESSORS 4"]
 COPIED = ["rtl", "quartus", "verification", "scripts", "assembler"]
+# Phase 2C as merged (PR #9). The variant edits in variants.py match it.
+BASE = "d544d508a388769ee5a3d0fb15c3a3031c12216d"
+SELECTED_BASE = [BASE]   # --base sets it for every staging of this run
+CANDIDATES = "experiments/execute/candidates"
 PEER_PATHS = ["scripts/cpu", "verification/integration/cpu", "verification/programs/phase2c"]
 DEFAULT = ["logic", "dsp_mult", "dsp_rotate", "rf_hint", "rf_mlab_hold", "rf_sync", "fwd_early",
            "rf_sync+early4", "rf_sync+dsp_mult", "rf_sync+dsp_rotate",
@@ -78,21 +89,43 @@ def peer_files(ref):
     return tar
 
 
-def stage(name, extra=(), folder=None, peer=None):
+def base_files(ref):
+    """The staged parts of a git ref, read before anything is deleted."""
+    commit = subprocess.run(["git", "rev-parse", "--verify", "--quiet", "--end-of-options", ref + "^{commit}"],
+                            cwd=ROOT, stdout=subprocess.PIPE).stdout.decode().strip()
+    if not commit:
+        raise SystemExit(f"unknown git ref {ref!r}")
+    archive = subprocess.run(["git", "archive", commit, *COPIED, CANDIDATES], cwd=ROOT, stdout=subprocess.PIPE)
+    if archive.returncode:
+        raise SystemExit(f"git archive of {ref} ({commit[:7]}) failed")
+    tar = tarfile.open(fileobj=io.BytesIO(archive.stdout))
+    if not all(entry.isfile() or entry.isdir() for entry in tar):
+        raise SystemExit(f"{ref} ({commit[:7]}) has links in the staged folders")
+    return tar
+
+
+def stage(name, extra=(), folder=None, peer=None, base=None):
     # Every check comes before the first deletion.
+    base = base or SELECTED_BASE[0]
     changes = variants.edits(name) + list(extra)
     tree = staging_path(folder or name)
     suite = peer_files(peer) if peer else None
+    pinned = base_files(base) if base != "worktree" else None
     if tree.exists():
         shutil.rmtree(tree)
-    for part in COPIED:
-        shutil.copytree(ROOT / part, tree / part, ignore=shutil.ignore_patterns("__pycache__"))
+    if pinned:
+        with pinned:
+            pinned.extractall(tree)
+    else:
+        for part in COPIED:
+            shutil.copytree(ROOT / part, tree / part, ignore=shutil.ignore_patterns("__pycache__"))
     if suite:
         with suite:
             suite.extractall(tree)
+    (tree.parent / "base.txt").write_text(f"{base}\n", newline="\n")
     files = [quartus_build.MANIFEST, quartus_build.SIM_MANIFEST, *quartus_build.sources(tree)]
     before = {f: (tree / f).read_bytes() for f in files}
-    variants.apply(ROOT, tree, changes, folder or name)
+    variants.apply(tree if pinned else ROOT, tree, changes, folder or name)
     patch = []
     for file, old in before.items():
         new = (tree / file).read_bytes()
@@ -185,7 +218,11 @@ def main():
     parser.add_argument("--seeds", default="1")
     parser.add_argument("--jobs", type=int, default=5)
     parser.add_argument("--peer", metavar="REF", help="git ref that holds the program suite")
+    parser.add_argument("--base", metavar="REF", default=BASE,
+                        help="revision the variants are staged from (default: Phase 2C, " + BASE[:7]
+                             + "); 'worktree' copies the working tree")
     args = parser.parse_args()
+    SELECTED_BASE[0] = args.base
     names = list(dict.fromkeys(args.names or (variants.FAULTS if args.action == "faults" else DEFAULT)))
     for name in names:   # all names first, so that a typo stops before any work
         if args.action != "faults":

@@ -27,26 +27,19 @@ if {[info exists ::env(CPU_ALU_OVERRIDE)] && $::env(CPU_ALU_OVERRIDE) ne ""} {
     set cpu_alu_src $::env(CPU_ALU_OVERRIDE)
 }
 
-set cpu_sources [list \
-    rtl/common/cpu_types_pkg.vhd \
-    rtl/common/isa_pkg.vhd \
-    rtl/decode/instruction_fields.vhd \
-    rtl/decode/control_unit.vhd \
-    rtl/decode/register_file.vhd \
-    rtl/decode/decode_operands.vhd \
-    rtl/hazards/dependency_id.vhd \
-    rtl/execute/operand_select.vhd \
-    $cpu_alu_src \
-    rtl/memory/effective_address.vhd \
-    rtl/memory/stack_pointer.vhd \
-    rtl/memory/unified_ram.vhd \
-    rtl/pipeline/backend/cpu_backend.vhd \
-    rtl/fetch/frontend/cpu_frontend.vhd \
-    $cpu_top_src \
+# quartus/static/sources.txt, with the two overrides substituted in place.
+set cpu_sources {}
+foreach src [runner::rtl_list] {
+    switch -- $src {
+        rtl/execute/execute_alu.vhd { lappend cpu_sources $cpu_alu_src }
+        rtl/top/processor.vhd       { lappend cpu_sources $cpu_top_src }
+        default                     { lappend cpu_sources $src }
+    }
+}
+lappend cpu_sources \
     verification/unit/common/tb_util_pkg.vhd \
     verification/unit/common/mem_image_pkg.vhd \
-    verification/integration/cpu/tb_cpu_program.vhd \
-]
+    verification/integration/cpu/tb_cpu_program.vhd
 
 runner::test tb_cpu_j1 -limit {1 ms} -top tb_cpu_program -sources $cpu_sources \
     -setup {cpu_p2c_setup J1} \
@@ -68,4 +61,4 @@ runner::test tb_cpu_j5 -limit {1 ms} -top tb_cpu_program -sources $cpu_sources \
     -setup {cpu_p2c_setup J5} \
     -generics {TEST_NAME tb_cpu_j5 IMAGE_FILE program.mem EXPECT_FILE program.expect MAX_CYCLES 160 TRACE_FILE cpu_events.log}
 
-unset cpu_top_src cpu_alu_src cpu_sources
+unset cpu_top_src cpu_alu_src cpu_sources src

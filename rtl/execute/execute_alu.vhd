@@ -27,6 +27,13 @@
 -- is_inc is ignored except on ADD, and is_input except on PASS_B.
 -- z and n always describe y. Flag enables belong to the CCR, not to this unit.
 --
+-- USE_DSP_SHIFT selects how the shifter is built. Both give the same y, z, n,
+-- c and carry_hold for every input; only one is elaborated.
+--   false (default): rotate left, then a mask (logic only).
+--   true: SHL k is the low half of a * 2**k, SHR k the high half of
+--         a * 2**(32-k), with numeric_std multiplication. Quartus maps the
+--         product to DSP blocks. Every other operation multiplies by 1.
+--
 -- Candidate comparison and measurements: experiments/execute/README.md.
 -- VHDL-93, no vendor primitives.
 -------------------------------------------------------------------------------
@@ -38,6 +45,9 @@ use work.cpu_types_pkg.all;
 use work.isa_pkg.all;
 
 entity execute_alu is
+  generic (
+    USE_DSP_SHIFT : boolean := false
+  );
   port (
     a_fwd      : in  word_t;
     b_fwd      : in  word_t;
@@ -104,8 +114,6 @@ architecture rtl of execute_alu is
   signal is_shift, is_arith   : std_logic;
   signal count_zero, count_big : std_logic;
 
-  signal rot_count            : count_t;  -- left rotation, 0 unless shifting
-  signal rotated, keep_mask   : word_t;
   signal shifted              : word_t;   -- a_fwd, shifted only on SHR/SHL
   signal shift_c              : std_logic;
 
@@ -123,33 +131,73 @@ begin
   count_big  <= to_sl(b_fwd(15 downto 5) /= "00000000000");
 
   -----------------------------------------------------------------------------
-  -- Shifter. SHR by k is a left rotation by 32-k, i.e. -k in five bits.
+  -- Logic shifter. SHR by k is a left rotation by 32-k, i.e. -k in five bits.
   -- SHL keeps bits i >= k. SHR keeps bits i < 32-k: the complement of the same
   -- mask, except at k = 0 where both keep everything.
   -----------------------------------------------------------------------------
-  rot_count <= "00000"             when is_shift = '0'   else
-               b_fwd(4 downto 0)   when alu_op = ALU_SHL else
-               std_logic_vector(unsigned(not b_fwd(4 downto 0)) + 1);
-
-  rotated <= rotate_left_by(a_fwd, rot_count);
-
-  mask : process (rot_count, alu_op, count_zero, count_big, is_shift)
-    variable from_count : word_t;
-    variable invert     : std_logic;
+  g_logic_shift : if not USE_DSP_SHIFT generate
+    signal rot_count          : count_t;  -- left rotation, 0 unless shifting
+    signal rotated, keep_mask : word_t;
   begin
-    from_count := ones_from(rot_count);
-    invert     := to_sl(alu_op = ALU_SHR) and not count_zero;
-    for i in word_t'range loop
-      keep_mask(i) <= (from_count(i) xor invert) and not (count_big and is_shift);
-    end loop;
-  end process mask;
+    rot_count <= "00000"             when is_shift = '0'   else
+                 b_fwd(4 downto 0)   when alu_op = ALU_SHL else
+                 std_logic_vector(unsigned(not b_fwd(4 downto 0)) + 1);
 
-  shifted <= rotated and keep_mask;
+    rotated <= rotate_left_by(a_fwd, rot_count);
 
-  -- The last bit out lands next to the kept field: bit 0 for SHL, 31 for SHR.
-  shift_c <= '0'        when count_zero = '1' or count_big = '1' else
-             rotated(0) when alu_op = ALU_SHL                    else
-             rotated(31);
+    mask : process (rot_count, alu_op, count_zero, count_big, is_shift)
+      variable from_count : word_t;
+      variable invert     : std_logic;
+    begin
+      from_count := ones_from(rot_count);
+      invert     := to_sl(alu_op = ALU_SHR) and not count_zero;
+      for i in word_t'range loop
+        keep_mask(i) <= (from_count(i) xor invert) and not (count_big and is_shift);
+      end loop;
+    end process mask;
+
+    shifted <= rotated and keep_mask;
+
+    -- The last bit out lands next to the kept field: bit 0 for SHL, 31 for SHR.
+    shift_c <= '0'        when count_zero = '1' or count_big = '1' else
+               rotated(0) when alu_op = ALU_SHL                    else
+               rotated(31);
+  end generate g_logic_shift;
+
+  -----------------------------------------------------------------------------
+  -- DSP shifter. Multiply by the power of two that matches the left rotation
+  -- count; the product's high half is the right shift. A count of 32 or more
+  -- multiplies by 0. The bit next to the kept half is the last bit out.
+  -----------------------------------------------------------------------------
+  g_dsp_shift : if USE_DSP_SHIFT generate
+    signal exponent  : unsigned(4 downto 0);
+    signal take_high : std_logic;
+    signal power     : unsigned(31 downto 0);
+    signal product   : unsigned(63 downto 0);
+  begin
+    exponent <= "00000"                        when is_shift = '0'   else
+                unsigned(b_fwd(4 downto 0))    when alu_op = ALU_SHL else
+                unsigned(not b_fwd(4 downto 0)) + 1;
+    take_high <= to_sl(alu_op = ALU_SHR) and not count_zero;
+
+    decode : process (exponent, is_shift, count_big)
+    begin
+      power <= (others => '0');
+      if is_shift = '0' or count_big = '0' then
+        for i in power'range loop
+          -- Compared as bits: no numeric_std warning before reset.
+          if std_logic_vector(exponent) = std_logic_vector(to_unsigned(i, 5)) then
+            power(i) <= '1';
+          end if;
+        end loop;
+      end if;
+    end process decode;
+
+    product <= unsigned(a_fwd) * power;
+    shifted <= std_logic_vector(product(63 downto 32)) when take_high = '1' else
+               std_logic_vector(product(31 downto 0));
+    shift_c <= (product(32) and to_sl(alu_op = ALU_SHL)) or (product(31) and take_high);
+  end generate g_dsp_shift;
 
   -----------------------------------------------------------------------------
   -- Operand preparation and the single carry chain. The extra low bit injects

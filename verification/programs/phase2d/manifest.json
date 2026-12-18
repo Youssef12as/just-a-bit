@@ -1,0 +1,12 @@
+{
+  "description": "Phase 2D architecture programs. Expected results come from scripts/cpu/isa_ref.py, and expected branch events (pc, outcome, prediction) from isa_ref.branch_events for the build's predictor.",
+  "cases": [
+    {"id": "D04_hand", "suite": "p2d", "asm": "verification/programs/phase2d/d04_hand.asm", "use_isa_ref": true, "max_cycles": 600, "stimulus": []},
+    {"id": "D04_pairs", "suite": "p2d", "asm": "verification/programs/phase2d/d04_pairs.asm", "use_isa_ref": true, "max_cycles": 2000, "stimulus": []},
+    {"id": "D05_fetch", "suite": "p2d", "asm": "verification/programs/phase2d/d05_fetch.asm", "use_isa_ref": true, "max_cycles": 1000, "stimulus": []},
+    {"id": "D06_wrong_path", "suite": "p2d", "asm": "verification/programs/phase2d/d06_wrong_path.asm", "use_isa_ref": true, "max_cycles": 1200, "stimulus": []},
+    {"id": "D07_no_train", "suite": "p2d", "asm": "verification/programs/phase2d/d07_no_train.asm", "use_isa_ref": true, "max_cycles": 800, "stimulus": []},
+    {"id": "D07_int_predict", "suite": "p2d", "asm": "verification/programs/phase2d/d07_int_predict.asm", "use_isa_ref": true, "ref_hw_after": [["30C", 1], ["314", 1]], "max_cycles": 800, "stimulus": ["HW_ON_ISSUE_NEXTPC 30E", "HW_ON_ISSUE_NEXTPC 316"]},
+    {"id": "SORT8", "suite": "p2d", "asm": "verification/programs/phase2d/sort8.asm", "use_isa_ref": true, "max_cycles": 2000, "stimulus": []}
+  ]
+}

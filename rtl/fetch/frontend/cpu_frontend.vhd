@@ -21,7 +21,21 @@
 --                        id_next_pc, Word 2 / stalled-lookahead replay address,
 --                        and P = id_pc_p1_r - 1 on HW preemption of HLT/INT.
 --
+-- Dynamic prediction (ENABLE_DYNAMIC_PREDICTOR = true, docs/phases/02D):
+--   * Only JZ, JN and JC (0x18..0x1A) are predicted, never 0x1B.
+--   * The lookup uses P mod 8 = id_pc_p1_r - 1 and happens in the cycle in
+--     which Word 2 issues. Its target T is ram_q(11:0) in that same cycle.
+--   * A taken prediction is accepted only together with issue. The fetch of
+--     that cycle then asks for T instead of P+2. If it is granted, fetch_pc_r
+--     becomes T+1 through the shared adder, otherwise it holds T, and the
+--     normal retry asks for T in a later cycle. id_next_pc stays P+2.
+--   * id_pred tells the backend which decision issued with the branch. The
+--     backend trains the table through bp_upd_* when the branch resolves.
+--   * With the generic false (default) the table, its lookup and the target
+--     steering are not elaborated and id_pred is '0'.
+--
 -- Contracts:
+--   * docs/phases/02D/interface.md
 --   * docs/phases/02B/interface_contract.md
 --   * docs/phases/02B/README.md
 --   * docs/phases/02B/antigravity.md
@@ -38,6 +52,9 @@ use work.cpu_types_pkg.all;
 use work.isa_pkg.all;
 
 entity cpu_frontend is
+  generic (
+    ENABLE_DYNAMIC_PREDICTOR : boolean := false
+  );
   port (
     clk             : in  std_logic;
     rst             : in  std_logic;
@@ -70,7 +87,12 @@ entity cpu_frontend is
     mem_ret         : in  std_logic;
     mem_rti         : in  std_logic;
     backend_empty   : in  std_logic;
-    sp_addr         : in  addr_t
+    sp_addr         : in  addr_t;
+    -- Dynamic prediction only. Defaults keep older instantiations valid.
+    id_pred         : out std_logic;
+    bp_upd_en       : in  std_logic := '0';
+    bp_upd_idx      : in  std_logic_vector(2 downto 0) := "000";
+    bp_upd_taken    : in  std_logic := '0'
   );
 end entity cpu_frontend;
 
@@ -143,6 +165,10 @@ architecture rtl of cpu_frontend is
   signal mem_owner_next_s   : mem_owner_t;
   signal rti_pending_next_s : std_logic;
 
+  -- Dynamic prediction. Constant '0' when the generic is false.
+  signal pred_take_s        : std_logic;   -- issue of a branch predicted taken
+  signal pred_target_s      : unsigned(ADDR_WIDTH-1 downto 0);
+
 begin
 
   pc_reply_s       <= '1' when (rst = '0' and mem_owner_r = OWNER_PC_TARGET) else '0';
@@ -200,7 +226,9 @@ begin
 
   fetch_grant_s  <= fetch_want_s and (not mem_req_s);
   use_id_pc_p1_s <= fetch_need_w2_s or id_hold_1w_s;
-  fetch_addr_s   <= id_pc_p1_r when use_id_pc_p1_s = '1' else fetch_pc_r;
+  fetch_addr_s   <= pred_target_s when pred_take_s = '1' else
+                    id_pc_p1_r    when use_id_pc_p1_s = '1' else
+                    fetch_pc_r;
 
   -- Mutually exclusive -1 rollback cases (never coincide with fetch_grant or 2-word id_next_pc)
   do_sub_s <= '1' when (hw_req_s = '1'
@@ -211,7 +239,9 @@ begin
               else '0';
 
   add_use_id_s <= id_is_halt_s or id_sw_int_s when do_sub_s = '1' else use_id_pc_p1_s;
-  add_base_s   <= id_pc_p1_r when add_use_id_s = '1' else fetch_pc_r;
+  add_base_s   <= pred_target_s when pred_take_s = '1' else
+                  id_pc_p1_r    when add_use_id_s = '1' else
+                  fetch_pc_r;
   add_delta_s  <= DELTA_DEC when do_sub_s = '1' else DELTA_INC;
   pc_step_s    <= add_base_s + add_delta_s;
 
@@ -260,6 +290,38 @@ begin
   fsm_push      <= fsm_push_s;
   restore_rti   <= '1' when (pc_reply_s = '1' and rti_pending_r = '1') else '0';
   wb_read_valid <= '1' when (rst = '0' and mem_owner_r = OWNER_WB_DATA) else '0';
+
+  -----------------------------------------------------------------------------
+  -- Dynamic prediction. The table is read for the header in ID with the
+  -- address id_pc_p1_r - 1. pred_take_s needs issue_s, which already implies
+  -- a two-word header, a valid Word 2 on ram_q and no older redirect, return
+  -- or reset, so a younger prediction can never override them.
+  -----------------------------------------------------------------------------
+  g_static : if not ENABLE_DYNAMIC_PREDICTOR generate
+    pred_take_s   <= '0';
+    pred_target_s <= (others => '0');
+    id_pred       <= '0';
+  end generate g_static;
+
+  g_dynamic : if ENABLE_DYNAMIC_PREDICTOR generate
+    signal id_cond_s  : std_logic;
+    signal lookup_idx : unsigned(2 downto 0);
+    signal lookup_tk  : std_logic;
+    signal opcode_s   : opcode_t;
+  begin
+    opcode_s   <= id_header_r(HDR_OPCODE_HI downto HDR_OPCODE_LO);
+    id_cond_s  <= '1' when opcode_s = OPC_JZ or opcode_s = OPC_JN or opcode_s = OPC_JC else '0';
+    lookup_idx <= id_pc_p1_r(2 downto 0) - 1;
+
+    u_bp : entity work.branch_predictor
+      port map (clk => clk, rst => rst,
+                rd_idx => std_logic_vector(lookup_idx), rd_taken => lookup_tk,
+                upd_en => bp_upd_en, upd_idx => bp_upd_idx, upd_taken => bp_upd_taken);
+
+    pred_take_s   <= issue_s and id_cond_s and lookup_tk;
+    pred_target_s <= unsigned(ram_q(ADDR_WIDTH-1 downto 0));
+    id_pred       <= pred_take_s;
+  end generate g_dynamic;
 
   id_imm <= ram_q(WORD_IMM_HI downto WORD_IMM_LO)
             when (issue_s = '1' and id_two_word_s = '1')
@@ -378,7 +440,9 @@ begin
               if issue_s = '1' then
                 id_valid_r <= '0';
                 if fetch_grant_s = '1' then
-                  fetch_pc_r <= pc_step_s;
+                  fetch_pc_r <= pc_step_s;            -- P+3, or T+1 if predicted taken
+                elsif pred_take_s = '1' then
+                  fetch_pc_r <= pred_target_s;        -- T waits for the port
                 end if;
               else
                 if fetch_grant_s = '1' then
