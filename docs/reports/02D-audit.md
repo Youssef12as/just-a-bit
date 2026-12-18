@@ -99,29 +99,55 @@ runs two detectors in the copy:
 - the program suite (28 programs, optimized dynamic);
 - fuzz seeds 1–10.
 
-A fault counts as caught if a detector fails without any tool trouble. An unmutated copy (`a00_control`)
-must pass both detectors first. The standard 23 mutants of Phase 2D (predictor, sync RF, DSP shifter and the
-checkers) still give 23/23.
+**When a fault counts as caught.** A detector catches a fault only with positive evidence of a functional
+mismatch. All of these must hold:
+- exit code 1;
+- a complete run: every program (or seed) reported once, and the summary and result lines present and
+  consistent;
+- a functional diagnostic for every failed program or seed: a failed bench check against the ISA model
+  (`CHECK FAILED`, including a processor that does not halt), a failed branch-event check, or an assertion
+  of the RTL's own invariants (`cpu_backend: ...`).
 
-All 14 faults ran first with 26 programs (D08 included). a01, a09 and the retargeted a11 then ran again
-with 28 (D09 and D10 added): 3/3 caught. The table merges the two runs.
+Anything else is an `ERROR` for that detector, never a catch:
+- any other exit code;
+- a failure without a diagnostic;
+- an incomplete run;
+- a hang;
+- a launch failure or tool trouble;
+- a setup failure that reads like a check (bench input, profile not reaching the DUT, image error).
 
-| Fault | What it breaks | Suite | Fuzz |
+A fault with an `ERROR` in either detector counts as an error, and the audit fails. The report keeps each
+detector's verdict and the reason. An unmutated copy (`a00_control`) must first pass both detectors with a
+complete report. Unit tests of this rule, which need no simulator, are in
+[experiments/release/test_mutants.py](../../experiments/release/test_mutants.py). The standard 23 mutants
+of Phase 2D (predictor, sync RF, DSP shifter and the checkers) still give 23/23.
+
+**The rule was tightened after review.** The first version counted any nonzero exit without tool trouble
+as a catch. A detector that exited with code 2 for an unrelated reason, with no failure diagnostic, was
+therefore reported as having caught the fault. The rerun under the new rule exposed a related gap. The suite
+and the fuzz did not print assertions of the RTL itself. a06's fuzz verdict had rested on the exit code
+alone, though the fault had in fact fired `cpu_backend: live instruction in EX2 behind a return in MEM`.
+Both detectors now print these assertions, and the suite tags each diagnostic with its program.
+
+All 14 faults ran in one run with the 28 programs: 14/14 caught, 0 escaped, 0 errors. The control passed
+28/28 and 10/10. The table gives the failed programs and seeds and the first diagnostic for each fault.
+
+| Fault | What it breaks | Suite (failed of 28) | Fuzz (failed of 10) |
 |---|---|---|---|
-| a01 | port B forwarding prefers MEM over the younger EX2 producer | caught by D09 (escaped before) | caught |
-| a02 | no load-use stall when the load is in EX2 | caught | caught |
-| a03 | SWAP step 2 forwards from its own step 1 | caught | caught |
-| a04 | a taken JN does not clear N | caught | caught (escaped before) |
-| a05 | a squashed EX1 instruction still writes the flags | caught by D08 (escaped before) | caught (escaped before) |
-| a06 | a squashed instruction moves on to EX2 | caught | caught |
-| a07 | interrupt entry does not save the flags | caught | caught |
-| a08 | store data taken without forwarding | caught | caught |
-| a09 | hardware interrupt over an INT in ID pushes the wrong address | caught by D10 (escaped before) | escapes, see below |
-| a10 | interrupt pushes the resume address + 1 | caught | caught |
-| a11 | POP reads SP instead of SP + 1 (retargeted, see below) | caught | caught |
-| a12 | predicted target lost while the RAM port is busy | caught | caught |
-| a13 | sync RF port B capture misses an EX2 producer | caught | caught |
-| a14 | SUB without the +1 carry-in | caught | caught |
+| a01 | port B forwarding prefers MEM over the younger EX2 producer | 1: D09 WB mismatch (escaped before) | 4: WB, MEM_WR data |
+| a02 | no load-use stall when the load is in EX2 | 10: WB, MEM_WR data, OUT | 10: WB mismatch |
+| a03 | SWAP step 2 forwards from its own step 1 | 6: WB mismatch | 10: WB mismatch |
+| a04 | a taken JN does not clear N | 3: WB mismatch, final CCR | 2: WB mismatch (escaped before) |
+| a05 | a squashed EX1 instruction still writes the flags | 1: D08 OUT mismatch (escaped before) | 5: OUT, WB (escaped before) |
+| a06 | a squashed instruction moves on to EX2 | 13: RTL assertion | 10: RTL assertion |
+| a07 | interrupt entry does not save the flags | 5: WB, OUT, extra OUT, final CCR | 6: redirect count, OUT, WB |
+| a08 | store data taken without forwarding | 7: MEM_WR data | 10: MEM_WR data |
+| a09 | hardware interrupt over an INT in ID pushes the wrong address | 1: D10 MEM_WR data (escaped before) | 0: passes, see below |
+| a10 | interrupt pushes the resume address + 1 | 7: MEM_WR data, WB | 10: MEM_WR data |
+| a11 | POP reads SP instead of SP + 1 (retargeted, see below) | 15: WB mismatch, extra WB | 10: WB mismatch |
+| a12 | predicted target lost while the RAM port is busy | 2: MEM_WR address and data | 3: WB mismatch |
+| a13 | sync RF port B capture misses an EX2 producer | 10: WB, MEM_WR data | 10: WB mismatch |
+| a14 | SUB without the +1 carry-in | 13: WB, OUT | 10: WB mismatch |
 
 **Escapes and what was done:**
 
@@ -248,6 +274,10 @@ are not in that commit; they were run in the working tree (sections 1 and 3).
   - one equivalent mutant (a11), retargeted;
   - a race in the audit runner: the two detectors created `build/phase2c` at the same time and one
     reported a tool error, which was counted as an error, not a catch; the directory is now created first;
+  - a false-positive rule in the audit runner (found in review): any nonzero detector exit without tool
+    trouble counted as a catch. A catch now needs exit 1, a complete run and a functional diagnostic for
+    every failure, as section 3 describes. Everything else is an error, and unit tests cover the rule.
+    The rerun found that RTL assertions were not printed; both detectors now print them;
   - a wrong count in [02D-final-core.md](02D-final-core.md): 7 programs have no conditional branch, not 8.
 
 **Test coverage.**
@@ -255,7 +285,9 @@ are not in that commit; they were run in the working tree (sections 1 and 3).
   events in dynamic mode, plus 22 negative checks.
 - 76 unit and system benches; 25 runner selftests.
 - 200 randomized runs over 40 seeds and three builds.
-- 23 standard mutants and 14 audit mutants, all caught.
+- 23 standard mutants and 14 audit mutants, all caught. Each audit catch rests on a functional
+  diagnostic, with 0 detector errors.
+- 25 unit tests of the audit's counting rule (no simulator needed).
 
 **Resources** (seed 1, Quartus 20.1.1):
 
