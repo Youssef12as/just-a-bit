@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """D08 negative controls for the Phase 2D release (docs/phases/02D/verification.md).
 
-    python experiments/release/mutants.py [--only NAME ...] [--list]
+    python experiments/release/mutants.py [--only NAME ...] [--list] [--audit]
 
 Each RTL mutant injects one known defect into a staged copy of the working
 tree (build/mut/<name>; the sources themselves are never touched) and runs
@@ -18,6 +18,10 @@ a missing RAM write in the expectation and a timeout.
 
 Exit code 0 means that the control passed and every mutant and checker
 control was caught as expected.
+
+--audit runs the audit mutants instead (see AUDIT_MUTANTS): each against the
+full program suite and ten randomized programs (scripts/cpu/fuzz.py), and
+reports which detector caught it. Exit code 0 means none escaped.
 """
 from __future__ import annotations
 
@@ -103,6 +107,70 @@ MUTANTS: List[Tuple[str, str, object, object, List[Tuple[List[str], str]], str]]
       (cases(OPT_STATIC, "P3_shifts"), "CHECK FAILED")],
      "a wrong SHR carry in the DSP shifter"),
 ]
+
+
+# Audit mutants (python experiments/release/mutants.py --audit): representative
+# faults in the core pipeline, not tied to one check. Each is run against two
+# independent detectors, the full program suite and randomized programs, and
+# the report says which of them caught it. A fault neither catches has escaped.
+AUDIT_MUTANTS: List[Tuple[str, str, str, str, str]] = [
+ ("a01_fwd_priority_b", "rtl/hazards/dependency_id.vhd",
+  '"10" when b_ex2 = \'1\' else\n             "11" when b_mem = \'1\' else',
+  '"11" when b_mem = \'1\' else\n             "10" when b_ex2 = \'1\' else',
+  "port B forwarding prefers MEM over the younger EX2 producer"),
+ ("a02_no_load_stall_ex2", "rtl/hazards/dependency_id.vhd",
+  "((a_ex2 or b_ex2) and ex2_load);", "'0';",
+  "no load-use stall when the load is in EX2"),
+ ("a03_swap_step_fwd", "rtl/hazards/dependency_id.vhd",
+  "\"01\" when a_ex1 = '1' and swap_step = '0' else", "\"01\" when a_ex1 = '1' else",
+  "SWAP second step forwards port A from EX1 (its own first step)"),
+ ("a04_no_jn_flag_clear", "rtl/pipeline/backend/cpu_backend.vhd",
+  "      if ex2_jn = '1' then ccr(1) <= '0'; end if;\n", "",
+  "a taken JN does not clear N"),
+ ("a05_squash_keeps_flags", "rtl/pipeline/backend/cpu_backend.vhd",
+  "      if kill_ex1 = '0' then\n        if ex1_en_zn = '1' then",
+  "      if true then\n        if ex1_en_zn = '1' then",
+  "a squashed instruction in EX1 still writes the flags"),
+ ("a06_squash_keeps_ex2", "rtl/pipeline/backend/cpu_backend.vhd",
+  "        ex2_ctrl  <= EMPTY_SLOT;\n        ex2_stack <= '0';\n        ex2_jmp   <= '0';",
+  "        ex2_stack <= '0';\n        ex2_jmp   <= '0';",
+  "a squashed instruction moves on to EX2 and completes"),
+ ("a07_no_shadow_ccr", "rtl/pipeline/backend/cpu_backend.vhd",
+  "      if fsm_push = '1' then\n        shadow_ccr <= ccr;", "      if fsm_push = '1' then\n        null;",
+  "interrupt entry does not save the flags for RTI"),
+ ("a08_store_data_unforwarded", "rtl/pipeline/backend/cpu_backend.vhd",
+  "ex2_y(DATA_WIDTH-1 downto ADDR_WIDTH) <= b_fwd(DATA_WIDTH-1 downto ADDR_WIDTH);",
+  "ex2_y(DATA_WIDTH-1 downto ADDR_WIDTH) <= ex1_b(DATA_WIDTH-1 downto ADDR_WIDTH);",
+  "store data taken from the ID capture, without forwarding"),
+ ("a09_int_rollback", "rtl/fetch/frontend/cpu_frontend.vhd",
+  "                             or id_sw_int_s = '1'\n", "",
+  "hardware interrupt over a pending INT pushes the wrong resume address"),
+ ("a10_push_pc_plus1", "rtl/fetch/frontend/cpu_frontend.vhd",
+  "ram_wdata <= PC_PAD & std_logic_vector(fetch_pc_r);", "ram_wdata <= PC_PAD & std_logic_vector(fetch_pc_r + 1);",
+  "interrupt pushes resume address + 1"),
+ ("a11_pop_address", "rtl/pipeline/backend/cpu_backend.vhd",
+  "(0 => ex2_ctrl.mem_read, others => '0');",
+  "(others => '0');",
+  "POP reads the slot at SP instead of SP+1"),
+ ("a12_pred_target_lost", "rtl/fetch/frontend/cpu_frontend.vhd",
+  "                elsif pred_take_s = '1' then\n                  fetch_pc_r <= pred_target_s;        -- T waits for the port\n", "",
+  "predicted target forgotten when the RAM port is busy"),
+ ("a13_sync_rf_b_ex2", "rtl/pipeline/backend/cpu_backend.vhd",
+  "qb <= ex2_y when fb_next = \"10\" else wb_data;", "qb <= wb_data;",
+  "sync RF capture on port B misses a producer in EX2"),
+ ("a14_sub_carry_in", "rtl/execute/execute_alu.vhd",
+  "carry_in <= is_arith and (is_inc or to_sl(alu_op = ALU_SUB));", "carry_in <= is_arith and is_inc;",
+  "SUB without the +1 carry-in"),
+]
+
+ALL_CASES = ["J1", "J2", "J3", "J4", "J5", "P1_all_29", "P1_spares", "P2_alu_io", "P3_shifts",
+             "P4_branches_squash", "P5_stack_fwd", "P6_interrupts", "P7_out_hold", "P7_warm_reset",
+             "P7_warm_reset_load", "P8_reloc", "P9_seed_20261", "P9_seed_20262", "D04_hand", "D04_pairs",
+             "D05_fetch", "D06_wrong_path", "D07_no_train", "D07_int_predict", "D08_flag_squash",
+             "D09_fwd_priority", "D10_hw_control", "SORT8"]
+DETECTORS = [("suite", cases(DYN, *ALL_CASES)),
+             ("fuzz", [PY, "scripts/cpu/fuzz.py", "--seeds", "1-10", "--profile", "optimized",
+                       "--predictor", "dynamic"])]
 
 
 def stage(name: str) -> pathlib.Path:
@@ -286,22 +354,89 @@ def checker_controls(logs: pathlib.Path) -> List[Tuple[str, str, str]]:
     return results
 
 
+def audit_controls(selected: List[str], logs: pathlib.Path) -> List[Tuple[str, str, str]]:
+    """Run every audit mutant against both detectors, in parallel."""
+    def both(tree: pathlib.Path, name: str) -> List[Tuple[str, int, str]]:
+        # Both detectors start together in the same copy: create their common
+        # output root first, so neither sees the other create it half-way.
+        (tree / "build" / "phase2c").mkdir(parents=True, exist_ok=True)
+        procs = []
+        for det, cmd in DETECTORS:
+            log = logs / f"{name}_{det}.log"
+            f = log.open("w", encoding="utf-8", errors="replace")
+            f.write(" ".join(cmd) + "\n\n")
+            f.flush()
+            procs.append((det, subprocess.Popen(cmd, cwd=tree, stdout=f, stderr=subprocess.STDOUT, text=True),
+                          f, log))
+        out = []
+        for det, proc, f, log in procs:
+            rc = proc.wait(timeout=7200)
+            f.close()
+            out.append((det, rc, log.read_text(encoding="utf-8", errors="replace")))
+        return out
+
+    results: List[Tuple[str, str, str]] = []
+    control = both(stage("a00_control"), "a00_control")
+    bad = [d for d, rc, _ in control if rc != 0]
+    results.append(("a00_control", "ERROR" if bad else "PASS",
+                    f"unmutated copy failed: {bad}" if bad else "unmutated copy passed the suite and the fuzz seeds"))
+    if bad:
+        return results
+    for name, rel, old, new, what in AUDIT_MUTANTS:
+        if selected and name not in selected:
+            continue
+        tree = stage(name)
+        err = mutate(tree, rel, old, new)
+        if err:
+            results.append((name, "ERROR", err))
+            continue
+        caught, notes = [], []
+        for det, rc, out in both(tree, name):
+            trouble = TOOL_TROUBLE.search(out)
+            if rc == 0:
+                notes.append(f"{det}: passed")
+            elif trouble:
+                notes.append(f"{det}: tool trouble ({trouble[0]})")
+            else:
+                first = next((l.strip() for l in out.splitlines()
+                              if re.search(r"\bFAIL\b|FAILED|MISMATCH|mismatch", l)), "failed")
+                caught.append(det)
+                notes.append(f"{det}: CAUGHT ({first[:110]})")
+        state = "CAUGHT" if caught else ("ERROR" if any("tool trouble" in n for n in notes) else "ESCAPED")
+        results.append((name, state, f"{what}; " + "; ".join(notes)))
+    return results
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--only", action="append", default=[], help="run only these mutants (repeatable)")
     parser.add_argument("--no-checkers", action="store_true", help="skip the checker controls")
     parser.add_argument("--list", action="store_true")
+    parser.add_argument("--audit", action="store_true",
+                        help="run the audit mutants against the suite and the randomized programs")
     args = parser.parse_args()
     if args.list:
         for m in MUTANTS:
             print(f"{m[0]:<28} {m[1]}: {m[5]}")
+        for m in AUDIT_MUTANTS:
+            print(f"{m[0]:<28} {m[1]}: {m[4]} (--audit)")
         return 0
-    unknown = set(args.only) - {m[0] for m in MUTANTS}
+    unknown = set(args.only) - {m[0] for m in MUTANTS} - {m[0] for m in AUDIT_MUTANTS}
     if unknown:
         print(f"ERROR: unknown mutant(s) {sorted(unknown)}", file=sys.stderr)
         return 2
     STAGE_ROOT.mkdir(parents=True, exist_ok=True)
     logs = run_program.allocate_fresh_run_dir(run_program.DEDICATED_OUTPUT_ROOT / "mutants", "logs")
+    if args.audit:
+        results = audit_controls(args.only, logs)
+        width = max(len(r[0]) for r in results)
+        for name, state, detail in results:
+            print(f"{name:<{width}}  {state:<7} {detail}")
+        n_caught = sum(r[1] == "CAUGHT" for r in results)
+        bad = [r for r in results if r[1] not in ("CAUGHT", "PASS")]
+        print(f"LOGS: {logs}")
+        print(f"AUDIT RESULT: {'PASS' if not bad else 'FAIL'} ({n_caught}/{len(results) - 1} caught)")
+        return 0 if not bad else 1
     results = rtl_controls(args.only, logs)
     if not args.no_checkers and not args.only:
         results += checker_controls(logs)

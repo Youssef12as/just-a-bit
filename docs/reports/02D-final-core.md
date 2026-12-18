@@ -198,6 +198,11 @@ after every edge.
 | `dsp_only` | qualified in the addendum, section 10 | D-S, D-D | PASS |
 | Peer replay | optional, not available | | UNRUN |
 
+The counts in this table are those of revision `5027533` (25 programs). The self-audit
+([02D-audit.md](02D-audit.md)) added `D08_flag_squash`, `D09_fwd_priority` and `D10_hw_control`; on the
+audited tree the suite passes 28/28 in optimized and dsp_only, both modes, with static = dynamic committed
+effects 28/28.
+
 Failures found and fixed during this phase, each with a check that now covers it:
 
 - At time 0, the predictor's integer read raised a numeric_std warning. The read now compares bits
@@ -212,7 +217,7 @@ asynchronous register-file read before reset. The base revision `7ce2542` report
 
 ## 7. Program statistics
 
-Optimized profile, 25 programs, each run once in static and once in dynamic mode (50 rows, all PASS):
+Optimized profile, 28 programs, each run once in static and once in dynamic mode (56 rows, all PASS):
 [experiments/release/programs.csv](../../experiments/release/programs.csv). The reference-profile smoke rows
 are in [experiments/release/programs_reference.csv](../../experiments/release/programs_reference.csv); they
 have the same cycles and branch counts as the optimized rows.
@@ -221,7 +226,7 @@ Definitions: `cycles` is the cycle in which the processor halts (the bench's `ha
 `RESULT` line also counts the drain after HLT). `retired` counts committed instructions including the HLT.
 `conditional` counts committed JZ, JN and JC. In static mode the prediction is always "not taken", so
 `correct` is the number of not-taken branches and `misses` the taken ones. Accuracy is correct / conditional,
-N/A when a program has no conditional branch (8 programs). CPI = cycles / retired. Programs with no
+N/A when a program has no conditional branch (9 programs). CPI = cycles / retired. Programs with no
 conditional branch have identical rows in both modes.
 
 | Program | Cond. | Misses static | Misses dynamic | Cycles static | Cycles dynamic |
@@ -231,20 +236,21 @@ conditional branch have identical rows in both modes.
 | D05_fetch | 29 | 15 | 11 | 455 | 445 |
 | D07_int_predict | 8 | 7 | 4 | 181 | 172 |
 | P9_seed_20262 | 9 | 6 | 3 | 450 | 441 |
+| D08_flag_squash (self-audit) | 9 | 6 | 4 | 123 | 117 |
 | P3_shifts | 78 | 26 | 27 | 409 | 412 |
 | P4_branches_squash | 7 | 4 | 5 | 72 | 75 |
 | D04_hand | 8 | 5 | 6 | 193 | 196 |
 | D04_pairs | 53 | 19 | 23 | 837 | 849 |
-| 16 other programs (same in both modes) | 44 | 25 | 25 | 1 487 | 1 487 |
-| **All 25** | **355** | **169** | **146** | **5 595** | **5 528** |
+| 18 other programs (same in both modes) | 44 | 25 | 25 | 1 781 | 1 781 |
+| **All 28** | **364** | **175** | **150** | **6 012** | **5 939** |
 
-Over all programs: accuracy 52.4% static and 58.9% dynamic, CPI 2.696 and 2.664; dynamic has 23 fewer misses
-and 67 fewer cycles (1.2%). The gain is concentrated in loops: SORT8 saves 14 misses and 42 cycles (4.8%).
+Over all programs: accuracy 51.9% static and 58.8% dynamic, CPI 2.704 and 2.672; dynamic has 25 fewer misses
+and 73 fewer cycles (1.2%). The gain is concentrated in loops: SORT8 saves 14 misses and 42 cycles (4.8%).
 
 Where dynamic loses: D04_hand and D04_pairs are written to drive every counter through all four
 prediction/outcome pairs, so they force mispredictions by design. P3_shifts and P4_branches_squash, Phase 2C
 programs, each take one more miss (3 more cycles) in dynamic mode. The committed effects are identical in
-both modes for all 25 programs.
+both modes for all 28 programs.
 
 ## 8. Limitations and open items
 
@@ -321,8 +327,8 @@ optimized. The predictor table is 16 registers in both.
 
 | Check | Evidence | Result |
 |---|---|---|
-| Program suite | `run_suite.py --suite all --profile dsp_only --predictor both`: 25/25 static, 25/25 dynamic, each against the ISA model and, in dynamic mode, the branch-event model; static and dynamic committed effects identical 25/25; 22/22 negative checks rejected | PASS |
-| Same as optimized | `compare_profiles.py programs.csv programs_dsp_only.csv`: 50/50 pairs with identical committed effects; cycles equal 50/50; branch events with predictions equal 50/50. Against the reference smoke CSV: 4/4 | PASS |
+| Program suite | `run_suite.py --suite all --profile dsp_only --predictor both`: 28/28 static, 28/28 dynamic, each against the ISA model and, in dynamic mode, the branch-event model; static and dynamic committed effects identical 28/28; 22/22 negative checks rejected | PASS |
+| Same as optimized | `compare_profiles.py programs.csv programs_dsp_only.csv`: 56/56 pairs with identical committed effects; cycles equal 56/56; branch events with predictions equal 56/56. Against the reference smoke CSV: 4/4 | PASS |
 | Comparer controls | identical copy accepted; changed OUT, RAM write, WB value or branch outcome, a FAIL row, a missing row and a missing trace all rejected: 8/8 | PASS |
 | Register-file ports | `tb_dm_register_file` (the logic register file: both ports, same-edge WB bypass, R0); `tb_be_directed_dsp`, `tb_be_random_2026{1,2}_dsp` (against the backend model: dependent reads, load-use, load/store forwarding, 604 SWAPs in seed 20261, interrupt in a SWAP step, resets) | PASS |
 | Shift carry | `tb_ex_execute_alu_dsp` (counts 0 to 40, including 0, 1, 31, 32 and 33, and large counts, with both incoming C values); P3_shifts in both modes | PASS |
@@ -338,8 +344,8 @@ value and now fails as intended.
 **Program statistics.** Cycles, live conditional branches, misses and accuracy are identical to optimized
 for every program and mode, so section 7 and [programs.csv](../../experiments/release/programs.csv) apply
 unchanged. The dsp_only rows are in [programs_dsp_only.csv](../../experiments/release/programs_dsp_only.csv).
-Totals: 355 conditional branches; static 169 misses (52.4%), 5595 cycles; dynamic 146 misses (58.9%),
-5528 cycles.
+Totals: 364 conditional branches; static 175 misses (51.9%), 6012 cycles; dynamic 150 misses (58.8%),
+5939 cycles.
 
 **Area contributor not attacked.** In dsp_only the largest single block is the register file: 140 ALMs and
 256 registers. Quartus does not infer a RAM with an asynchronous read here. A RAM version needs either one
