@@ -14,6 +14,7 @@ This addendum applies to component development. Course requirements and confirme
 | A06 | Team reports a one-cycle hardware interrupt. Preserve a pending pulse until accepted, subject to reset and committed halt. | Interrupt controller |
 | A07 | Team reports hardware priority on simultaneous HWINT and software INT. Resume at any deferred valid INT exactly once. | Interrupt controller |
 | A08 | **Resolved in release 012:** reset clears R0-R7 (handout advice 13, "always reset all components"; the TA cases read registers that were never written and expect 0). Both register files keep their storage and clear an 8-bit valid mask instead, and a register whose bit is 0 reads as 0 until its first write: the block-RAM file because a RAM cannot be bulk-reset, the flip-flop file since release 013 because clearing its 256 flip-flops cost about 30 ALMs (docs/reports/013-reference-area.md). CCR resets to zero. Writes during reset stay blocked. | `register_file` (`rst`, `va`/`vb`), `cpu_backend` read-select |
+| A09 | **Release 014:** the dynamic predictor is one global 2-bit state for every JZ, JN and JC, whatever its address, with the FSM of the course slide (taken: 00 to 01, otherwise to 11; not taken: 11 to 10, otherwise to 00; predicts taken in 11 and 10; reset 01). It replaces eight per-address saturating counters (docs/reports/014-global-predictor.md). Static prediction is unchanged. | `branch_predictor`, `cpu_frontend` lookup, `isa_ref.bp_next` |
 
 ## Decisions affecting this phase
 

@@ -377,22 +377,38 @@ def simulate_image(
     )
 
 
-def branch_events(branches: List[Tuple[int, int]], dynamic: bool) -> List[Tuple[int, int, int]]:
-    """Expected (pc, pred, actual) of each conditional branch, docs/phases/02D/interface.md.
+BP_RESET = 0b01   # weak not taken
 
-    Static predicts not taken. Dynamic: eight 2-bit counters reset to 01, index
-    P mod 8, predict taken in 10/11, saturating update toward the outcome. The
-    model trains each branch before the next one looks up. That holds for the
-    hardware unless a branch issues while an older branch with the same index
-    is still in EX1 or EX2; programs that use this model must avoid that.
+
+def bp_next(state: int, taken: int) -> int:
+    """The global 2-bit predictor of the course slide (Dynamic Branch Prediction).
+
+    11 strong taken, 10 weak taken, 01 weak not taken, 00 strong not taken.
+    Taken: 00 -> 01, every other state -> 11. Not taken: 11 -> 10, every
+    other state -> 00. It predicts taken in 11 and 10.
     """
-    table = [1] * 8
+    if taken:
+        return 0b01 if state == 0b00 else 0b11
+    return 0b10 if state == 0b11 else 0b00
+
+
+def branch_events(branches: List[Tuple[int, int]], dynamic: bool) -> List[Tuple[int, int, int]]:
+    """Expected (pc, pred, actual) of each conditional branch.
+
+    Static predicts not taken. Dynamic: one global 2-bit predictor (bp_next),
+    reset to 01, shared by every JZ, JN and JC whatever its address. Each
+    branch trains it before the next one looks up. That is exact for the
+    hardware: the only older branch not yet trained at a lookup is one
+    resolving in that same cycle, and either it was mispredicted (the younger
+    branch does not issue then) or its correct outcome leaves the prediction
+    bit unchanged (rtl/fetch/branch_predictor.vhd).
+    """
+    state = BP_RESET
     events = []
     for pc, taken in branches:
-        entry = pc % 8
-        pred = 1 if (dynamic and table[entry] >= 2) else 0
+        pred = (state >> 1) if dynamic else 0
         events.append((pc, pred, taken))
-        table[entry] = min(3, table[entry] + 1) if taken else max(0, table[entry] - 1)
+        state = bp_next(state, taken)
     return events
 
 

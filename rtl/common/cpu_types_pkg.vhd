@@ -38,10 +38,9 @@ package cpu_types_pkg is
   subtype reg_idx_t is std_logic_vector(REG_IDX_WIDTH-1 downto 0);
   subtype imm_t     is std_logic_vector(IMM_WIDTH-1 downto 0);
 
-  -- Dynamic branch predictor table (rtl/fetch/branch_predictor.vhd): eight
-  -- 2-bit counters. Declared here so benches can read the whole table.
+  -- State of the global 2-bit branch predictor (rtl/fetch/branch_predictor.vhd).
+  -- Declared here so benches can read it.
   subtype bp_counter_t is std_logic_vector(1 downto 0);
-  type bp_table_t is array (0 to 7) of bp_counter_t;
 
   -- Register file storage (rtl/decode/register_file.vhd), R0..R7. Declared
   -- here so benches can read the whole bank.

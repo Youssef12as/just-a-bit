@@ -46,7 +46,7 @@
 --                issued with (id_pred) and F = P+2 on its B path through EX1
 --                and EX2. EX2 redirects only when the outcome differs from
 --                that decision, to T if taken and to F if not, and trains the
---                table through bp_valid, bp_idx and bp_actual. Unconditional
+--                predictor through bp_valid and bp_actual. Unconditional
 --                jumps keep their own redirect. false: the 2C behaviour, a
 --                taken conditional always redirects to T.
 --   bp_valid, bp_pred, bp_actual and bp_miss describe the live conditional in
@@ -106,8 +106,7 @@ entity cpu_backend is
     bp_valid        : out std_logic;   -- live conditional branch in EX2
     bp_pred         : out std_logic;   -- the decision it issued with
     bp_actual       : out std_logic;   -- its outcome on the CCR before the edge
-    bp_miss         : out std_logic;
-    bp_idx          : out std_logic_vector(2 downto 0)   -- its table entry, P mod 8
+    bp_miss         : out std_logic
   );
 end entity cpu_backend;
 
@@ -425,7 +424,6 @@ begin
     ex2_pred    <= '0';
     redirect    <= ex2_jmp or ex2_taken;
     redirect_pc <= ex2_imm;
-    bp_idx      <= (others => '0');
   end generate g_branch_static;
 
   -- Dynamic: a conditional redirects when its outcome differs from the decision
@@ -448,7 +446,6 @@ begin
 
     redirect    <= ex2_jmp or (ex2_cond and (ex2_taken xor ex2_pred));
     redirect_pc <= ex2_imm when (ex2_jmp or ex2_taken) = '1' else ex2_b_low;
-    bp_idx      <= std_logic_vector(unsigned(ex2_b_low(2 downto 0)) - 2);
   end generate g_branch_dynamic;
 
   branch_redirect <= redirect and not rst;

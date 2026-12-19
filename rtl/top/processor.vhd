@@ -88,7 +88,6 @@ architecture rtl of cpu_system is
   signal bp_pred : std_logic;
   signal bp_actual : std_logic;
   signal bp_miss : std_logic;
-  signal bp_idx : std_logic_vector(2 downto 0);
   -- synthesis translate_off
   signal bp_pc : addr_t := (others => '0');
   signal issue_pc_ex1 : addr_t := (others => '0');
@@ -131,7 +130,6 @@ begin
     sp_addr => sp_addr,
     id_pred => id_pred,
     bp_upd_en => bp_valid,
-    bp_upd_idx => bp_idx,
     bp_upd_taken => bp_actual);
   cpu_backend_i:entity work.cpu_backend
   generic map(
@@ -173,8 +171,7 @@ begin
     bp_valid => bp_valid,
     bp_pred => bp_pred,
     bp_actual => bp_actual,
-    bp_miss => bp_miss,
-    bp_idx => bp_idx);
+    bp_miss => bp_miss);
 
   -- synthesis translate_off
   -- Header address of the instruction now in EX2. A conditional branch has
@@ -185,16 +182,6 @@ begin
     if rising_edge(clk) then
       issue_pc_ex1 <= std_logic_vector(unsigned(id_next_pc) - 2);
       bp_pc <= issue_pc_ex1;
-    end if;
-  end process;
-
-  bp_check : process(clk)
-  begin
-    if rising_edge(clk) then
-      if rst='0' and bp_valid='1' and ENABLE_DYNAMIC_PREDICTOR then
-        assert bp_idx = bp_pc(2 downto 0)
-          report "cpu_system: table index of the branch in EX2 is not its P mod 8" severity error;
-      end if;
     end if;
   end process;
   -- synthesis translate_on

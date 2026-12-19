@@ -19,7 +19,7 @@ processor.sof, flow.log and result.json.
 Besides the system checks, the reports must show the build that was asked
 for: the generic values at processor and at cpu_system, the register file in
 block RAM exactly when USE_SYNC_RF, DSP blocks exactly when USE_DSP_SHIFT, and
-the predictor's 16 table registers exactly when ENABLE_DYNAMIC_PREDICTOR.
+the predictor's 2 state registers exactly when ENABLE_DYNAMIC_PREDICTOR.
 
 Quartus is taken from QUARTUS_BIN, then QUARTUS_ROOTDIR, then PATH. Standard
 library only. Exit code 0 means that the compile and every check passed.
@@ -252,8 +252,8 @@ def read_results(out, files, started, params=None, revision=TOP, log=None):
             "DSP blocks exactly when USE_DSP_SHIFT, all in the ALU":
                 (result["dsp_blocks"] > 0) == params["USE_DSP_SHIFT"]
                 and result["alu_dsps"] == result["dsp_blocks"],
-            "predictor table (16 registers) exactly when dynamic":
-                (len(bp) == 1 and bp[0]["registers"] == 16) if params["ENABLE_DYNAMIC_PREDICTOR"] else not bp,
+            "global predictor (2 registers) exactly when dynamic":
+                (len(bp) == 1 and bp[0]["registers"] == 2) if params["ENABLE_DYNAMIC_PREDICTOR"] else not bp,
         })
     return result, [name for name, ok in checks.items() if not ok]
 

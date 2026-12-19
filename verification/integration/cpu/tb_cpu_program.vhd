@@ -343,42 +343,35 @@ begin
       pd       => pd
     );
 
-  -- Dynamic build only: a model of the eight counters, trained from the BP
-  -- probe (bp_valid, bp_pc, bp_actual) and reset with rst, is compared with
-  -- the whole table after every edge. Any change the probe does not explain,
-  -- such as training by JMP, CALL, RET, RTI, an interrupt, opcode 1B or a
-  -- squashed branch, fails here at once, even on an entry never read again.
+  -- Dynamic build only: a model of the global 2-bit predictor (the FSM of the
+  -- course slide), trained from the BP probe (bp_valid, bp_actual) and reset
+  -- with rst, is compared with the predictor state after every edge. Any
+  -- change the probe does not explain, such as training by JMP, CALL, RET,
+  -- RTI, an interrupt, opcode 1B or a squashed branch, fails here at once.
   g_bp_mirror : if ENABLE_DYNAMIC_PREDICTOR generate
     bp_mirror_proc : process
-      alias dut_table is
-        << signal .tb_cpu_program.dut.cpu_frontend_i.g_dynamic.u_bp.table : bp_table_t >>;
+      alias dut_state is
+        << signal .tb_cpu_program.dut.cpu_frontend_i.g_dynamic.u_bp.state : bp_counter_t >>;
       alias m_valid  is << signal .tb_cpu_program.dut.bp_valid  : std_logic >>;
       alias m_actual is << signal .tb_cpu_program.dut.bp_actual : std_logic >>;
-      alias m_pc     is << signal .tb_cpu_program.dut.bp_pc     : addr_t >>;
-      variable mirror : bp_table_t := (others => "01");
-      variable i      : natural;
-      variable e      : unsigned(1 downto 0);
+      variable mirror : bp_counter_t := "01";
       variable edges  : natural := 0;
     begin
       wait until rising_edge(clk);           -- every signal still pre-edge here
       if rst = '1' then
-        mirror := (others => "01");
+        mirror := "01";
       elsif m_valid = '1' then
-        i := to_integer(unsigned(m_pc(2 downto 0)));
-        e := unsigned(mirror(i));
-        if m_actual = '1' and e /= "11" then
-          mirror(i) := std_logic_vector(e + 1);
-        elsif m_actual = '0' and e /= "00" then
-          mirror(i) := std_logic_vector(e - 1);
+        if m_actual = '1' then
+          if mirror = "00" then mirror := "01"; else mirror := "11"; end if;
+        else
+          if mirror = "11" then mirror := "10"; else mirror := "00"; end if;
         end if;
       end if;
       wait for 1 ns;
       edges := edges + 1;
-      for k in 0 to 7 loop
-        check(dut_table(k) = mirror(k),
-              TEST_NAME & " edge " & integer'image(edges) & ": predictor entry " & integer'image(k) &
-              " is " & to_string(dut_table(k)) & ", the BP events give " & to_string(mirror(k)));
-      end loop;
+      check(dut_state = mirror,
+            TEST_NAME & " edge " & integer'image(edges) & ": predictor state is " &
+            to_string(dut_state) & ", the BP events give " & to_string(mirror));
     end process bp_mirror_proc;
   end generate g_bp_mirror;
 

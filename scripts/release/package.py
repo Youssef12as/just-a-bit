@@ -130,7 +130,7 @@ WAVE_HEADERS = {
     "simulation/wave_predict.do": [
         "# wave_predict.do - branch prediction: the branch in ID and its target,",
         "# the prediction, the outcome and miss in EX2, the correction and, with",
-        "# dynamic prediction, the eight 2-bit counters. run.do loads it with",
+        "# dynamic prediction, the global 2-bit predictor state. run.do loads it with",
         "# dynamic prediction or when VIEW is all.",
     ],
 }
@@ -404,7 +404,7 @@ release ({spec['profile']} profile, Quartus Prime Lite 20.1.1, seed 1).
 | Register file | {spec['rf']} |
 | Program/data RAM | one 4096 x 32 RAM in 16 M10K blocks (131,072 bits) |
 | DSP blocks | {s['dsp_blocks']}, all inside `execute_alu` (the shifter) |
-| Predictor table | {d['predictor_registers']} registers in the dynamic build, none in the static build |
+| Branch predictor | one global 2-bit state, {d['predictor_registers']} registers in the dynamic build, none in the static build |
 | Latches | {s['latches']} |
 
 Every compile was checked by the release script: no error, exactly the listed VHDL files,
