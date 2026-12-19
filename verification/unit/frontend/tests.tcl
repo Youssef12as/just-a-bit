@@ -53,7 +53,7 @@ runner::test tb_fe_stress_seeded -limit {200 us} -sources {
     verification/unit/frontend/tb_fe_stress_seeded.vhd
 }
 
-# Phase 2D D01: the predictor table alone.
+# Phase 2D D01: the global 2-bit predictor alone (release 014).
 runner::test tb_fe_branch_predictor -limit {1 ms} -sources {
     rtl/common/cpu_types_pkg.vhd
     rtl/fetch/branch_predictor.vhd

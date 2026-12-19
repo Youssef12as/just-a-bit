@@ -8,7 +8,7 @@ Each seed gives one deterministic program (xorshift32, as P9). It is
 assembled, run on the chosen build through run_suite.run_case and checked
 there against the independent ISA model: OUT sequence, RAM writes, every
 register write in order, final registers, SP, CCR, pushes, returns, halt, and
-in dynamic mode every branch event replayed from the counters. Hardware
+in dynamic mode every branch event replayed from the predictor. Hardware
 interrupts are raised with HW_ON_ISSUE_NEXTPC at labelled points, and the model
 takes them after the same instruction (ref_hw_after).
 

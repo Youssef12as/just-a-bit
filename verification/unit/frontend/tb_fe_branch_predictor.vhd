@@ -1,21 +1,27 @@
 -------------------------------------------------------------------------------
--- tb_fe_branch_predictor (VHDL-2008, simulation only): D01, the table alone
+-- tb_fe_branch_predictor (VHDL-2008, simulation only): D01, the predictor alone
 --
--- A reference model of the eight 2-bit counters runs next to the table. Before
--- every edge the bench reads all eight entries through rd_idx and compares
--- the prediction with the model, and compares the full 2-bit state of every
--- entry (dut.table), so an update that touches the wrong entry or leaves the
--- right one alone fails at once. Directed parts:
---   * reset value 01 everywhere: no entry predicts taken;
---   * every entry walked up to 11 and down to 00, with saturation at both ends;
---   * a read of the entry being updated in the same cycle returns the old
---     state, the next cycle the new one;
---   * upd_en = '0' (a killed or absent branch) changes nothing, whatever
---     upd_idx and upd_taken say;
---   * updates in consecutive cycles to different entries;
+-- The global 2-bit predictor against the FSM of the course slide, written
+-- here as a table (NEXT_OF) independent of the RTL:
+--
+--     state   taken   not taken
+--      11      11        10
+--      10      11        00
+--      01      11        00
+--      00      01        00
+--
+-- Before every edge, also while an update is applied, the bench compares
+-- rd_taken with bit 1 of the model state (the read returns the state before
+-- the edge). After every edge it compares the full state (dut.state).
+-- Directed parts:
+--   * reset value 01: predicts not taken;
+--   * the slide's exact paths, e.g. 01 -T-> 11 -N-> 10 -N-> 00 -T-> 01;
+--   * every (state, direction) pair, with the same-cycle read of each;
+--   * the read follows the update one edge later (01 -T-> 11: not taken
+--     before the edge, taken after);
+--   * upd_en = '0' (a killed or absent branch) changes nothing;
 --   * reset in the same cycle as an update wins.
--- Then random updates, seeded. Every (entry, state, direction) pair must be
--- seen: 8 x 4 x 2 = 64 transitions.
+-- Then random updates, seeded. All 8 transitions must be seen.
 -------------------------------------------------------------------------------
 library ieee;
 use ieee.std_logic_1164.all;
@@ -31,132 +37,153 @@ end entity tb_fe_branch_predictor;
 architecture sim of tb_fe_branch_predictor is
   signal clk       : std_logic := '0';
   signal rst       : std_logic := '1';
-  signal rd_idx    : std_logic_vector(2 downto 0) := "000";
   signal rd_taken  : std_logic;
   signal upd_en    : std_logic := '0';
-  signal upd_idx   : std_logic_vector(2 downto 0) := "000";
   signal upd_taken : std_logic := '0';
   shared variable rnd : random_t;
 begin
   dut : entity work.branch_predictor
-    port map (clk => clk, rst => rst, rd_idx => rd_idx, rd_taken => rd_taken,
-              upd_en => upd_en, upd_idx => upd_idx, upd_taken => upd_taken);
+    port map (clk => clk, rst => rst, rd_taken => rd_taken,
+              upd_en => upd_en, upd_taken => upd_taken);
 
   main : process
-    -- Declared here, after dut, so the name binds to the elaborated table.
-    alias dut_table is << signal .tb_fe_branch_predictor.dut.table : bp_table_t >>;
-    type model_t is array (0 to 7) of natural range 0 to 3;
-    type seen_t is array (0 to 7, 0 to 3, 0 to 1) of boolean;
-    variable model    : model_t := (others => 1);
-    variable seen     : seen_t := (others => (others => (others => false)));
-    variable covered  : natural;
-    variable checks   : natural := 0;
-    variable i        : natural;
+    -- Declared here, after dut, so the name binds to the elaborated state.
+    alias dut_state is << signal .tb_fe_branch_predictor.dut.state : bp_counter_t >>;
+    -- NEXT_OF(state, direction): direction 1 = taken, 0 = not taken.
+    type next_t is array (0 to 3, 0 to 1) of natural range 0 to 3;
+    constant NEXT_OF : next_t := (
+      0 => (0 => 0, 1 => 1),     -- 00: N -> 00, T -> 01
+      1 => (0 => 0, 1 => 3),     -- 01: N -> 00, T -> 11
+      2 => (0 => 0, 1 => 3),     -- 10: N -> 00, T -> 11
+      3 => (0 => 2, 1 => 3));    -- 11: N -> 10, T -> 11
+    type seen_t is array (0 to 3, 0 to 1) of boolean;
+    variable model   : natural range 0 to 3 := 1;
+    variable seen    : seen_t := (others => (others => false));
+    variable covered : natural;
+    variable checks  : natural := 0;
 
-    function idx(n : natural) return std_logic_vector is
+    function dir(taken : std_logic) return natural is
     begin
-      return std_logic_vector(to_unsigned(n, 3));
+      if taken = '1' then return 1; end if;
+      return 0;
     end function;
 
-    -- Compare all eight predictions with the model (combinational read).
-    procedure compare_all(what : string) is
-      variable want : std_logic;
+    function taken_of(s : natural) return std_logic is
     begin
-      for e in 0 to 7 loop
-        rd_idx <= idx(e);
-        wait for 100 ps;
-        want := '1' when model(e) >= 2 else '0';
-        check(rd_taken = want, what & ": entry " & integer'image(e) & " state " &
-              integer'image(model(e)) & " predicts " & to_string(rd_taken));
-        check(to_integer(unsigned(dut_table(e))) = model(e),
-              what & ": entry " & integer'image(e) & " holds " & to_string(dut_table(e)) &
-              ", model " & integer'image(model(e)));
-        checks := checks + 1;
-      end loop;
+      if s >= 2 then return '1'; end if;
+      return '0';
+    end function;
+
+    procedure check_state(what : string) is
+    begin
+      check(to_integer(unsigned(dut_state)) = model,
+            what & ": state " & to_string(dut_state) & ", model " & integer'image(model));
+      check(rd_taken = taken_of(model),
+            what & ": idle read predicts " & to_string(rd_taken) & " in state " & integer'image(model));
+      checks := checks + 1;
     end procedure;
 
-    -- One clock edge with the given update. reset_too also raises rst.
-    procedure cycle(en : std_logic; e : natural; taken : std_logic; reset_too : boolean := false) is
+    -- One clock edge with the given update. Checks the same-cycle read first.
+    procedure cycle(en : std_logic; taken : std_logic; what : string; reset_too : boolean := false) is
+      variable want : std_logic;
     begin
-      upd_en <= en;  upd_idx <= idx(e);  upd_taken <= taken;
+      upd_en <= en;  upd_taken <= taken;
       rst <= '1' when reset_too else '0';
-      wait for 1 ns;
+      wait for 500 ps;
+      want := taken_of(model);
+      check(rd_taken = want, what & ": same-cycle read predicts " & to_string(rd_taken) &
+            ", model " & to_string(want) & " (state " & integer'image(model) & ", upd_en " &
+            to_string(en) & ", taken " & to_string(taken) & ")");
+      wait for 500 ps;
       clk <= '1';
       wait for 1 ns;
       clk <= '0';
       upd_en <= '0';  rst <= '0';
       if reset_too then
-        model := (others => 1);
+        model := 1;
       elsif en = '1' then
-        if taken = '1' then seen(e, model(e), 1) := true; else seen(e, model(e), 0) := true; end if;
-        if taken = '1' and model(e) < 3 then
-          model(e) := model(e) + 1;
-        elsif taken = '0' and model(e) > 0 then
-          model(e) := model(e) - 1;
-        end if;
+        seen(model, dir(taken)) := true;
+        model := NEXT_OF(model, dir(taken));
       end if;
+      wait for 100 ps;
+      check_state(what);
+    end procedure;
+
+    -- Apply a string of T/N outcomes and expect the given states after each.
+    procedure path(outcomes : string; states : string; what : string) is
+      variable k : natural;
+    begin
+      for p in outcomes'range loop
+        if outcomes(p) = 'T' then cycle('1', '1', what); else cycle('1', '0', what); end if;
+        k := states'low + 2 * (p - outcomes'low);
+        check(to_string(dut_state) = states(k to k + 1),
+              what & " step " & integer'image(p - outcomes'low + 1) & ": state " &
+              to_string(dut_state) & ", slide " & states(k to k + 1));
+      end loop;
     end procedure;
   begin
     rnd.seed(20263);
     -- Reset value.
-    cycle('0', 0, '0', reset_too => true);
-    compare_all("after reset");
+    cycle('0', '0', "reset", reset_too => true);
+    check(dut_state = "01" and rd_taken = '0', "reset state is not 01 / not taken");
 
-    -- Walk every entry up to saturation and back down past 00.
-    for e in 0 to 7 loop
-      for k in 1 to 3 loop cycle('1', e, '1'); compare_all("up step " & integer'image(k)); end loop;
-      check(model(e) = 3, "walk up did not reach 11");
-      for k in 1 to 4 loop cycle('1', e, '0'); compare_all("down step " & integer'image(k)); end loop;
-      check(model(e) = 0, "walk down did not reach 00");
-      cycle('1', e, '1');  compare_all("leave 00");   -- 00 -> 01
+    -- The slide's paths from 01.
+    path("TNNT", "11100001", "01 T 11 N 10 N 00 T 01");
+    path("TT",   "1111",     "01 T 11 T 11");
+    path("NTN",  "101110",   "11 N 10 T 11 N 10");
+    path("NN",   "0000",     "10 N 00 N 00");
+    path("TN",   "0100",     "00 T 01 N 00");
+    path("TTN",  "011110",   "00 T 01 T 11 N 10");
+
+    -- Every (state, direction) from reset, with its same-cycle read.
+    for s in 0 to 3 loop
+      for d in 0 to 1 loop
+        cycle('0', '0', "to 01", reset_too => true);
+        case s is                                  -- reach state s from 01
+          when 0 => cycle('1', '0', "to 00");
+          when 1 => null;
+          when 2 => cycle('1', '1', "to 11");  cycle('1', '0', "to 10");
+          when others => cycle('1', '1', "to 11");
+        end case;
+        check(model = s, "could not reach state " & integer'image(s));
+        if d = 1 then cycle('1', '1', "pair taken"); else cycle('1', '0', "pair not taken"); end if;
+      end loop;
     end loop;
 
-    -- Read the entry that is being updated in the same cycle. 01 -> 10: the
-    -- read before the edge must say not taken, after it taken.
-    cycle('0', 0, '0', reset_too => true);
-    rd_idx <= idx(5);  upd_en <= '1';  upd_idx <= idx(5);  upd_taken <= '1';
-    wait for 100 ps;
-    check(rd_taken = '0', "same-cycle read saw the update before the edge");
-    wait for 900 ps;  clk <= '1';  wait for 100 ps;
-    check(rd_taken = '1', "update not visible after the edge");
-    wait for 900 ps;  clk <= '0';  upd_en <= '0';
-    seen(5, 1, 1) := true;  model(5) := 2;
-    compare_all("after same-cycle read");
-
-    -- Disabled update: nothing may change, for any index and direction.
-    for e in 0 to 7 loop
-      cycle('0', e, '1');  cycle('0', e, '0');
+    -- Disabled update: nothing may change, from every state.
+    for s in 0 to 3 loop
+      cycle('0', '0', "to 01", reset_too => true);
+      case s is
+        when 0 => cycle('1', '0', "to 00");
+        when 1 => null;
+        when 2 => cycle('1', '1', "to 11");  cycle('1', '0', "to 10");
+        when others => cycle('1', '1', "to 11");
+      end case;
+      cycle('0', '1', "disabled taken");  cycle('0', '0', "disabled not taken");
     end loop;
-    compare_all("after disabled updates");
-
-    -- Back-to-back updates to different entries (a branch right behind a branch).
-    for e in 0 to 6 loop
-      cycle('1', e, '1');  cycle('1', e + 1, '1');
-    end loop;
-    compare_all("after back-to-back updates");
 
     -- Reset wins over an update in the same cycle.
-    cycle('1', 0, '1');  cycle('1', 0, '1');
-    cycle('1', 0, '1', reset_too => true);
-    compare_all("reset with update");
+    cycle('1', '1', "to 11");
+    cycle('1', '1', "reset with update", reset_too => true);
+    check(dut_state = "01", "reset did not win over an update");
 
     -- Random updates. upd_en low a quarter of the time.
     for k in 1 to 4000 loop
-      i := rnd.int(8);
-      if rnd.int(4) = 0 then cycle('0', i, rnd.bit1); else cycle('1', i, rnd.bit1); end if;
-      compare_all("random update " & integer'image(k));
+      if rnd.int(4) = 0 then
+        cycle('0', rnd.bit1, "random " & integer'image(k));
+      else
+        cycle('1', rnd.bit1, "random " & integer'image(k));
+      end if;
     end loop;
 
     covered := 0;
-    for e in 0 to 7 loop
-      for s in 0 to 3 loop
-        for d in 0 to 1 loop
-          if seen(e, s, d) then covered := covered + 1; end if;
-        end loop;
+    for s in 0 to 3 loop
+      for d in 0 to 1 loop
+        if seen(s, d) then covered := covered + 1; end if;
       end loop;
     end loop;
-    check(covered = 64, "transitions covered: got " & integer'image(covered) & ", expected 64");
-    report "COVERAGE: branch_predictor transitions=" & integer'image(covered) & "/64 reads checked=" &
+    check(covered = 8, "transitions covered: got " & integer'image(covered) & ", expected 8");
+    report "COVERAGE: branch_predictor transitions=" & integer'image(covered) & "/8 reads checked=" &
            integer'image(checks);
     tb_pass("tb_fe_branch_predictor");
     wait;

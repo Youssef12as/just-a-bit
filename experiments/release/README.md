@@ -79,7 +79,7 @@ vsim -do "set DEMO_ASM verification/programs/phase2d/sort8.asm; set DEMO_EXPECT 
 The GUI opens with the course signals (clock, reset, interrupt, ports, PC, SP, flags, R0 to R7). With dynamic
 prediction it also opens [wave_predict.do](../../scripts/cpu/wave_predict.do): the header in ID, Word 2 (T),
 F, the taken prediction, the fetch grant and address, the branch's original PC, its outcome and miss, the
-correction (`branch_redirect`, `branch_pc`), the flags and the eight table entries. Set `DEMO_PREDICT 1` to
+correction (`branch_redirect`, `branch_pc`), the flags and the global predictor state. Set `DEMO_PREDICT 1` to
 show it with static prediction too, and `DEMO_DEBUG 1` for the pipeline view. The transcript ends with
 `DEMO_WAVE: PASS`.
 
@@ -216,8 +216,8 @@ python -m unittest discover -s experiments/release
   forwarding code 10. No new pipeline stage, no new write port.
 - Shifter: with `USE_DSP_SHIFT` SHL and SHR multiply by a power of two in DSP blocks (3 blocks). Flags and
   all other operations are unchanged.
-- Prediction: with `ENABLE_DYNAMIC_PREDICTOR` eight 2-bit counters, indexed by the header address mod 8,
-  predict JZ, JN and JC in the cycle their Word 2 issues; a taken prediction fetches T at once. EX2 compares
+- Prediction: with `ENABLE_DYNAMIC_PREDICTOR` one global 2-bit predictor (the course slide's FSM, release
+  014) predicts JZ, JN and JC in the cycle their Word 2 issues; a taken prediction fetches T at once. EX2 compares
   outcome and prediction and redirects only on a miss, to T or to F. Without it, the static design (predict
   not taken) is unchanged.
 

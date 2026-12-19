@@ -5,7 +5,8 @@
 # taken prediction issued (id_pred), the fetch grant and the RAM address that
 # was fetched. EX2 side: the branch's original PC (bp_pc, simulation only),
 # prediction, outcome, miss, the correction (branch_redirect, branch_pc) and
-# the flags. The table exists only with ENABLE_DYNAMIC_PREDICTOR = true.
+# the flags. The global predictor state exists only with
+# ENABLE_DYNAMIC_PREDICTOR = true.
 
 onerror {resume}
 quietly WaveActivateNextPane {} 0
@@ -30,16 +31,9 @@ add wave -noupdate -label {branch_redirect (correction)} /tb_cpu_program/dut/bra
 add wave -noupdate -radix hexadecimal -label branch_pc  /tb_cpu_program/dut/branch_pc
 add wave -noupdate -radix binary -label {Flags (C,N,Z)} /tb_cpu_program/dut/cpu_backend_i/ccr
 
-if {[llength [find signals /tb_cpu_program/dut/cpu_frontend_i/g_dynamic/u_bp/table]] > 0} {
-    add wave -noupdate -divider {Predictor table (dynamic build)}
-    add wave -noupdate -radix binary -label {entry 0} {/tb_cpu_program/dut/cpu_frontend_i/g_dynamic/u_bp/table(0)}
-    add wave -noupdate -radix binary -label {entry 1} {/tb_cpu_program/dut/cpu_frontend_i/g_dynamic/u_bp/table(1)}
-    add wave -noupdate -radix binary -label {entry 2} {/tb_cpu_program/dut/cpu_frontend_i/g_dynamic/u_bp/table(2)}
-    add wave -noupdate -radix binary -label {entry 3} {/tb_cpu_program/dut/cpu_frontend_i/g_dynamic/u_bp/table(3)}
-    add wave -noupdate -radix binary -label {entry 4} {/tb_cpu_program/dut/cpu_frontend_i/g_dynamic/u_bp/table(4)}
-    add wave -noupdate -radix binary -label {entry 5} {/tb_cpu_program/dut/cpu_frontend_i/g_dynamic/u_bp/table(5)}
-    add wave -noupdate -radix binary -label {entry 6} {/tb_cpu_program/dut/cpu_frontend_i/g_dynamic/u_bp/table(6)}
-    add wave -noupdate -radix binary -label {entry 7} {/tb_cpu_program/dut/cpu_frontend_i/g_dynamic/u_bp/table(7)}
+if {[llength [find signals /tb_cpu_program/dut/cpu_frontend_i/g_dynamic/u_bp/state]] > 0} {
+    add wave -noupdate -divider {Global 2-bit predictor (dynamic build)}
+    add wave -noupdate -radix binary -label {predictor state (11 strong T, 10 weak T, 01 weak NT, 00 strong NT)} /tb_cpu_program/dut/cpu_frontend_i/g_dynamic/u_bp/state
 }
 
 TreeUpdate [SetDefaultTree]

@@ -16,8 +16,9 @@ Every program runs on cpu_system built with the chosen profile and predictor
 (docs/phases/02D/optimization.md). Besides the committed-state checks of
 tb_cpu_program, each run's branch events (CYC n BP pc= pred= actual= miss=)
 are checked here:
-  * the predictions replay exactly from eight 2-bit counters reset to 01 and
-    trained by the logged outcomes (static: every prediction is 0);
+  * the predictions replay exactly from the global 2-bit predictor
+    (isa_ref.bp_next) reset to 01 and trained by the logged outcomes
+    (static: every prediction is 0);
   * miss = pred xor actual, and the SUMMARY counts agree with the events;
   * for programs with an ISA reference, the (pc, outcome) sequence equals the
     reference and the predictions equal isa_ref.branch_events.
@@ -271,27 +272,26 @@ def check_bp_events(
 ) -> List[str]:
     """Check logged branch events against the predictor model. Returns errors."""
     errors: List[str] = []
-    table = [1] * 8
+    state = isa_ref.BP_RESET
     n_cond = 0
     n_miss = 0
     observed: List[Tuple[int, int, int]] = []
     for pc, pred, actual, miss in events:
         if pc < 0:
-            table = [1] * 8
+            state = isa_ref.BP_RESET
             continue
-        want = (1 if table[pc % 8] >= 2 else 0) if dynamic else 0
+        want = (state >> 1) if dynamic else 0
         if pred != want:
             errors.append(
-                f"BP event #{n_cond} pc={pc:03X}: prediction {pred}, but the counters "
-                f"replayed from the logged outcomes give {want} (entry {pc % 8} = {table[pc % 8]:02b})"
+                f"BP event #{n_cond} pc={pc:03X}: prediction {pred}, but the predictor "
+                f"replayed from the logged outcomes gives {want} (state {state:02b})"
             )
             break
         if miss != (pred ^ actual):
             errors.append(f"BP event #{n_cond} pc={pc:03X}: miss={miss} but pred={pred} actual={actual}")
             break
         if dynamic:
-            e = pc % 8
-            table[e] = min(3, table[e] + 1) if actual else max(0, table[e] - 1)
+            state = isa_ref.bp_next(state, actual)
         n_cond += 1
         n_miss += miss
         observed.append((pc, pred, actual))

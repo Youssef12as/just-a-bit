@@ -5,8 +5,8 @@ A 32-bit processor with a six-stage pipeline (IF, ID, EX1, EX2, MEM, WB), one un
 software interrupts, and an `IN` and an `OUT` port. It runs the 29-instruction course ISA.
 
 This package is the **@@TITLE@@**: @@SUMMARY@@.
-Branch prediction is **static (predict not taken) by default**; a **2-bit dynamic predictor**
-is available as a second Quartus revision and as a simulation option.
+Branch prediction is **static (predict not taken) by default**; a **global 2-bit dynamic
+predictor** is available as a second Quartus revision and as a simulation option.
 
 | | Static prediction (default) | Dynamic prediction |
 |---|---|---|
@@ -303,7 +303,7 @@ The waveform (`wave.do`) shows the course signals, in hexadecimal:
 `wave_pipeline.do` (loaded by the TA scripts and by `set VIEW all`) adds issue, stalls,
 redirects, interrupt steps, the RAM port, write-back and the register-file storage;
 `wave_predict.do` adds the branch in ID, the prediction, outcome, misprediction, correction
-and the eight 2-bit counters. `simulation/out/trace.log` lists every register write, OUT,
+and the global predictor state. `simulation/out/trace.log` lists every register write, OUT,
 memory write, flag write, IN, redirect and branch outcome with its cycle number.
 
 ---
@@ -320,6 +320,26 @@ memory write, flag write, IN, redirect and branch outcome with its cycle number.
 The simulation reads its configuration from the same `.qsf` file that Quartus compiles, so
 the two always match. Both modes give the same results; only the number of cycles changes.
 Switch back to `processor` before taking the ranking screenshot.
+
+**The dynamic predictor.** One 2-bit state for the whole program, the FSM of the course
+slide (Dynamic Branch Prediction). Every JZ, JN and JC is predicted from it and trains it,
+whatever its address; JMP, CALL, RET, RTI and interrupts never touch it. Reset sets 01.
+
+| State | Meaning | Predicts | Taken | Not taken |
+|---|---|---|---|---|
+| `11` | strong taken | taken | `11` | `10` |
+| `10` | weak taken | taken | `11` | `00` |
+| `01` | weak not taken | not taken | `11` | `00` |
+| `00` | strong not taken | not taken | `01` | `00` |
+
+**Watching it work.** With `set PRED dynamic`, the wave window (from `wave_predict.do`)
+shows `predictor state` in binary: it changes one cycle after each conditional branch
+resolves (`bp_valid`). `id_pred` is 1 when a branch issues predicted taken (never in the
+static build); `bp_pred`, `bp_actual` and `bp_miss` show the prediction, the outcome and a
+misprediction. `simulation/out/trace.log` has one line per conditional branch,
+`CYC n BP pc=... pred=... actual=... miss=...`, and the final `SUMMARY` line counts
+`cond`, `correct` and `misses`. Run a case once static and once dynamic: the outputs are the
+same and the cycles and misses differ.
 
 ---
 
@@ -359,7 +379,7 @@ Switch back to `processor` before taking the ranking screenshot.
 | Shifter | @@SHIFTER@@ |
 | Program/data memory | one 4096 x 32 RAM in 16 M10K blocks |
 | Static prediction | every conditional branch (JZ, JN, JC) is predicted not taken |
-| Dynamic prediction | eight 2-bit counters indexed by the branch address mod 8; JZ, JN and JC only |
+| Dynamic prediction | one global 2-bit predictor shared by every JZ, JN and JC, whatever its address (section 6) |
 
 The other packages have the same processor and the same results, built differently:
 

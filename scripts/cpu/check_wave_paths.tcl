@@ -14,7 +14,7 @@
 #   WAVE_CHECK_PROFILE   : reference (default) | optimized | dsp_only
 #   WAVE_CHECK_PREDICTOR : static (default) | dynamic
 #
-# Also checks wave_predict.do. Its predictor table paths (g_dynamic) must
+# Also checks wave_predict.do. Its predictor state path (g_dynamic) must
 # resolve in a dynamic build and are skipped in a static one.
 #
 # Exits 0 only if simulation passes cleanly AND every waveform signal path resolves.
@@ -257,8 +257,8 @@ foreach p [extract_wave_paths $predict_do] {
     }
     lappend predict_paths $p
 }
-if {$table_paths != 8} {
-    fail_and_exit "wave_predict.do must show the 8 predictor entries, found $table_paths"
+if {$table_paths != 1} {
+    fail_and_exit "wave_predict.do must show the predictor state once, found $table_paths"
 }
 
 puts "WAVE-CHECK: course wave signal count = [llength $course_paths] (expected 16: CLK, Reset, Interrupt, IN.port, OUT.port, PC, SP, Flags, R0-R7)"

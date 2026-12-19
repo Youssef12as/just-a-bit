@@ -23,15 +23,16 @@
 --
 -- Dynamic prediction (ENABLE_DYNAMIC_PREDICTOR = true, docs/phases/02D):
 --   * Only JZ, JN and JC (0x18..0x1A) are predicted, never 0x1B.
---   * The lookup uses P mod 8 = id_pc_p1_r - 1 and happens in the cycle in
---     which Word 2 issues. Its target T is ram_q(11:0) in that same cycle.
+--   * One global 2-bit predictor, whatever the branch address. The lookup
+--     happens in the cycle in which Word 2 issues. Its target T is
+--     ram_q(11:0) in that same cycle.
 --   * A taken prediction is accepted only together with issue. The fetch of
 --     that cycle then asks for T instead of P+2. If it is granted, fetch_pc_r
 --     becomes T+1 through the shared adder, otherwise it holds T, and the
 --     normal retry asks for T in a later cycle. id_next_pc stays P+2.
 --   * id_pred tells the backend which decision issued with the branch. The
---     backend trains the table through bp_upd_* when the branch resolves.
---   * With the generic false (default) the table, its lookup and the target
+--     backend trains the predictor through bp_upd_* when the branch resolves.
+--   * With the generic false (default) the predictor, its lookup and the target
 --     steering are not elaborated and id_pred is '0'.
 --
 -- Contracts:
@@ -91,7 +92,6 @@ entity cpu_frontend is
     -- Dynamic prediction only. Defaults keep older instantiations valid.
     id_pred         : out std_logic;
     bp_upd_en       : in  std_logic := '0';
-    bp_upd_idx      : in  std_logic_vector(2 downto 0) := "000";
     bp_upd_taken    : in  std_logic := '0'
   );
 end entity cpu_frontend;
@@ -292,8 +292,8 @@ begin
   wb_read_valid <= '1' when (rst = '0' and mem_owner_r = OWNER_WB_DATA) else '0';
 
   -----------------------------------------------------------------------------
-  -- Dynamic prediction. The table is read for the header in ID with the
-  -- address id_pc_p1_r - 1. pred_take_s needs issue_s, which already implies
+  -- Dynamic prediction. The global predictor is read for the header in ID.
+  -- pred_take_s needs issue_s, which already implies
   -- a two-word header, a valid Word 2 on ram_q and no older redirect, return
   -- or reset, so a younger prediction can never override them.
   -----------------------------------------------------------------------------
@@ -305,18 +305,16 @@ begin
 
   g_dynamic : if ENABLE_DYNAMIC_PREDICTOR generate
     signal id_cond_s  : std_logic;
-    signal lookup_idx : unsigned(2 downto 0);
     signal lookup_tk  : std_logic;
     signal opcode_s   : opcode_t;
   begin
     opcode_s   <= id_header_r(HDR_OPCODE_HI downto HDR_OPCODE_LO);
     id_cond_s  <= '1' when opcode_s = OPC_JZ or opcode_s = OPC_JN or opcode_s = OPC_JC else '0';
-    lookup_idx <= id_pc_p1_r(2 downto 0) - 1;
 
     u_bp : entity work.branch_predictor
       port map (clk => clk, rst => rst,
-                rd_idx => std_logic_vector(lookup_idx), rd_taken => lookup_tk,
-                upd_en => bp_upd_en, upd_idx => bp_upd_idx, upd_taken => bp_upd_taken);
+                rd_taken => lookup_tk,
+                upd_en => bp_upd_en, upd_taken => bp_upd_taken);
 
     pred_take_s   <= issue_s and id_cond_s and lookup_tk;
     pred_target_s <= unsigned(ram_q(ADDR_WIDTH-1 downto 0));

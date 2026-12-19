@@ -7,8 +7,8 @@
 #   vsim -c -do "do check_waves.do ../programs/sort8.asm dynamic"
 #
 # Exit code 0 and "WAVE-CHECK: PASS" only if the program run passes and every
-# signal resolves. The 8 predictor-table entries exist only with dynamic
-# prediction and are skipped otherwise. wave.do must hold exactly the 16 course
+# signal resolves. The predictor state exists only with dynamic prediction
+# and is skipped otherwise. wave.do must hold exactly the 16 course
 # signals: CLK, Reset, Interrupt, IN.port, OUT.port, PC, SP, Flags, R0-R7.
 
 set _wc_args {}
@@ -65,7 +65,7 @@ foreach _wc_file {wave.do wave_pipeline.do wave_predict.do} {
     }
     lappend _wc_counts "$_wc_file $_wc_n"
     if {$_wc_file eq "wave.do" && $_wc_n != 16} { _wc_fail "wave.do must add exactly 16 course signals, found $_wc_n" }
-    if {$_wc_file eq "wave_predict.do" && $_wc_table != 8} { _wc_fail "wave_predict.do must show the 8 table entries, found $_wc_table" }
+    if {$_wc_file eq "wave_predict.do" && $_wc_table != 1} { _wc_fail "wave_predict.do must show the predictor state once, found $_wc_table" }
 }
 if {$_wc_missing > 0} { _wc_fail "$_wc_missing signal path(s) do not resolve" }
 puts "WAVE-CHECK: PASS ($_wc_pred prediction; signals checked: [join $_wc_counts {, }])"
