@@ -80,7 +80,7 @@ PACKAGES = {
         "summary": "register file in logic (one copy, no RAM duplication) and shifter in DSP blocks",
         "rf": "256 flip-flops in logic, one copy, two combinational read ports. No block RAM is used for registers.",
         "shifter": "SHL/SHR through a multiplier in DSP blocks (shift by multiplying by a power of two).",
-        "reset_rf": "the 256 register flip-flops are cleared by Reset.",
+        "reset_rf": "the 256 register flip-flops have no reset; eight more flip-flops (one valid bit per register) are cleared by Reset instead, and a register whose bit is 0 reads as 0 until its first write, which sets the bit. This costs fewer ALMs than clearing the 256 flip-flops.",
     },
     "CPU-Reference": {
         "profile": "reference",
@@ -88,7 +88,7 @@ PACKAGES = {
         "summary": "register file in logic (one copy) and shifter in logic: no DSP block, no block RAM except the main memory",
         "rf": "256 flip-flops in logic, one copy, two combinational read ports. No block RAM is used for registers.",
         "shifter": "A barrel shifter in logic (five stages of multiplexers); no DSP block.",
-        "reset_rf": "the 256 register flip-flops are cleared by Reset.",
+        "reset_rf": "the 256 register flip-flops have no reset; eight more flip-flops (one valid bit per register) are cleared by Reset instead, and a register whose bit is 0 reads as 0 until its first write, which sets the bit. This costs fewer ALMs than clearing the 256 flip-flops.",
     },
 }
 
@@ -102,7 +102,7 @@ TESTBENCH = {
 TA_CASES = ["OneOperand", "TwoOperand", "Memory", "Branch", "BranchPrediction"]
 TA_DIR = "verification/ta"
 SIM_TEMPLATES = ["simulation/run.do", "simulation/check_waves.do", "simulation/ta_case.do",
-                 "simulation/import_ta_cases.do"] + [f"simulation/{c}.do" for c in TA_CASES]
+                 "simulation/import_ta_cases.do", "simulation/run_external.do"] + [f"simulation/{c}.do" for c in TA_CASES]
 ASSEMBLER = {
     "assembler/assembler.py": "assembler/assembler.py",
     "assembler/__init__.py": "assembler/__init__.py",
@@ -654,7 +654,8 @@ def main() -> int:
         digest = validate.sha256(target)
         sums.append(f"{digest}  {target.name}")
         print(f"   {target} {target.stat().st_size} bytes sha256 {digest}", flush=True)
-    (out / "SHA256SUMS.txt").write_text("\n".join(sums) + "\n")
+    # LF line endings, so that `sha256sum -c SHA256SUMS.txt` accepts the file.
+    (out / "SHA256SUMS.txt").write_bytes(("\n".join(sums) + "\n").encode("ascii"))
     print("RESULT OK")
     return 0
 

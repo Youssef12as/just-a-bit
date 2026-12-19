@@ -38,6 +38,7 @@ Device Cyclone V `5CSEMA5F31C6`. Static build: @@DSP@@ DSP blocks, @@M10K@@ RAM 
 │   ├── ta_case.do           what the five case scripts share
 │   ├── import_ta_cases.do   copies the TA sources into cases/
 │   ├── run.do               assemble, load, simulate, show waves (any program)
+│   ├── run_external.do      a new program with its inputs, interrupts and limit typed in ModelSim
 │   ├── wave.do              course signals: CLK, Reset, Interrupt, IN/OUT port, PC, SP, flags, R0-R7
 │   ├── wave_pipeline.do     pipeline, stack, memory-port and register-file signals
 │   ├── wave_predict.do      branch-prediction signals
@@ -124,6 +125,40 @@ scripts already open it in hex), and right-click > **Goto...** jumps to an addre
 
 **Quartus.** Open `quartus/processor.qpf`, **Processing > Start Compilation**, then
 **Compilation Report > Flow Summary** (section 3).
+
+### A new test case from the instructor
+
+Nothing in the VHDL depends on the five cases: any program runs the same way. Save the
+instructor's file anywhere (for example `C:\cases\New1.asm`, TA syntax: every number
+hexadecimal), then in ModelSim, still in the `simulation` folder:
+
+```
+set ASM {C:/cases/New1.asm}
+set IN  {5 FFFE 10}
+do run_external.do
+```
+
+`IN` lists the IN.port values in hexadecimal, in the order the IN instructions execute (each
+value stays on IN.port until an IN reads it). Leave it out if the program has no IN. Optional
+settings, typed before `do run_external.do` and used for that run only:
+
+| Setting | Meaning |
+| --- | --- |
+| `set HW {40 95}` | a one-cycle interrupt pulse on INTR.IN at each listed cycle (decimal, cycle 0 is the first cycle after reset) |
+| `set IN_AT {0 5 30 7}` | instead of `IN`: IN.port = 5 from cycle 0, = 7 from cycle 30 |
+| `set PRED dynamic` | 2-bit dynamic branch prediction (default static) |
+| `set MAX_CYCLES 5000` | stop after this many cycles (default 2000) |
+| `set MEM {650 FFF}` | also print these memory words in the Transcript |
+| `set HEX 0` | the file uses decimal numbers (default: TA hexadecimal syntax) |
+| `set EXPECT {C:/cases/New1.expect}` | check the run against an expectation file (format: section 4) |
+
+Every run assembles the file again, compiles into a new library, loads the program and
+resets the processor. The waves show R0-R7, PC, SP, the flags, IN.port, OUT.port and the
+pipeline; the Memory window opens on the RAM (the same view as **View > Memory List**). The
+Transcript ends with the OUT values, the final registers and `EXTERNAL: DONE` (or
+`EXTERNAL: PASS` with `EXPECT`). To try a change, edit and save the `.asm` file and type
+`do run_external.do` again (the settings are cleared after each run, so type them again).
+An IN instruction that finds no value left in `IN` stops the run with an error that says so.
 
 ---
 

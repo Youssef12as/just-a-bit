@@ -1,0 +1,8 @@
+{
+ "_about": "Programs written for release 013, independent of the five TA cases, in the TA syntax (every number hexadecimal). validate.py runs each through the package's simulation/run_external.do with this IN stream and checks it against scripts/cpu/isa_ref.py.",
+ "U1_alu_flags": ["7FFFFFFF", "1", "FFFFFFFF"],
+ "U2_memory": ["E00"],
+ "U3_stack_calls": [],
+ "U4_branch_loops": ["3", "2", "1", "4"],
+ "U5_soft_interrupts": []
+}

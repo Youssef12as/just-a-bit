@@ -603,6 +603,137 @@ def check_gui_ta(pkg: Path, ev: Path) -> Tuple[bool, dict]:
                       len([l for l in text.splitlines() if l.startswith("add wave") and "-divider" not in l])}
 
 
+UNSEEN = EXTERNAL / "unseen"
+
+
+def check_run_external(pkg: Path, ev: Path, gui: bool = False) -> Tuple[bool, dict]:
+    """simulation/run_external.do as a TA would use it for a new program: the
+    programs in scripts/release/external/unseen (TA syntax, independent of the
+    five TA cases) with their IN streams typed as settings, checked against
+    isa_ref in both prediction modes; a wrong expectation and a missing input
+    rejected; an interrupt given as a cycle; a live edit, rerun and restore;
+    in the GUI the waves and the Memory window."""
+    out = ev / "run_external"
+    out.mkdir(parents=True, exist_ok=True)
+    manifest = json.loads((UNSEEN / "unseen.json").read_text(encoding="utf-8"))
+    detail: Dict[str, object] = {}
+
+    def model(asm: Path, ins: List[str], tag: str) -> Tuple[Path, list]:
+        image = out / f"{tag}_oracle.mem"
+        ok, msg = run_program.assemble_to_mem(asm, image, hex_mode=True)
+        if not ok:
+            raise SystemExit(f"cannot assemble {asm}: {msg}")
+        res = isa_ref.simulate_image(isa_ref.read_mem_image(image), in_values=[int(v, 16) for v in ins])
+        expect = out / f"{tag}.expect"
+        isa_ref.write_expect_file(res, expect)
+        return expect, res.outs
+
+    def ext(tag: str, asm: Path, ins: Optional[List[str]], predictor: str = "static",
+            expect: Optional[Path] = None, more: str = "") -> Run:
+        sets = [f"set ASM {{{posix(asm)}}}", f"set PRED {predictor}"]
+        if ins:
+            sets.append(f"set IN {{{' '.join(ins)}}}")
+        if expect:
+            sets.append(f"set EXPECT {{{posix(expect)}}}")
+        return run_do(pkg, out, tag, None, after="; ".join(sets) + f"; {more}do run_external.do")
+
+    def outs(run: Run) -> List[int]:
+        return parse_trace(run.trace.read_text(errors="replace"))["outs"] if run.trace else []
+
+    programs = {}
+    for name, ins in manifest.items():
+        if name.startswith("_"):
+            continue
+        asm = out / f"{name}.asm"
+        shutil.copyfile(UNSEEN / f"{name}.asm", asm)
+        expect, want = model(asm, ins, name)
+        programs[name] = (asm, ins, expect, want)
+        for predictor in PREDICTORS:
+            run = ext(f"{name}_{predictor}", asm, ins, predictor, expect)
+            detail[f"{name} {predictor}: EXTERNAL PASS against isa_ref"] = (
+                run.rc == 0 and f"EXTERNAL: PASS {name}.asm ({predictor} prediction)" in run.log
+                and outs(run) == want)
+
+    asm, ins, expect, want = programs["U1_alu_flags"]
+    bad = out / "U1_wrong.expect"
+    text = expect.read_text(encoding="ascii")
+    bad.write_text(re.sub(r"^OUT [0-9A-F]{8}$", "OUT 12345678", text, count=1, flags=re.M), encoding="ascii")
+    run = ext("N1_wrong_expect", asm, ins, "static", bad)
+    detail["N1 a wrong expected OUT: rejected"] = run.rc == 1 and "EXTERNAL: FAIL" in run.log
+    run = ext("N2_missing_input", asm, ins[:-1], "static")
+    detail["N2 one IN value too few: rejected"] = run.rc == 1 and "no input value left" in run.log
+
+    asm5, _, _, want5 = programs["U5_soft_interrupts"]
+    run = ext("H1_hw_cycle", asm5, None, "static", None, "set HW {12}; ")
+    got = outs(run)
+    rest = list(got)
+    if 0 in rest:
+        rest.remove(0)
+    detail["H1 interrupt at cycle 12: handler OUT 0 added, program outputs kept"] = (
+        run.rc == 0 and "EXTERNAL: DONE" in run.log and len(got) == len(want5) + 1 and rest == want5)
+
+    edit = out / "edit" / "Live.asm"
+    edit.parent.mkdir(parents=True, exist_ok=True)
+    original = (UNSEEN / "U1_alu_flags.asm").read_bytes()
+    edit.write_bytes(original)
+    run = ext("E1_original", edit, ins, "static", expect)
+    detail["E1 original: PASS"] = run.rc == 0 and "EXTERNAL: PASS" in run.log
+    edited = original.replace(b"LDM R0, FFFF", b"LDM R0, 0FFF")
+    edit.write_bytes(edited)
+    expect2, want2 = model(edit, ins, "Live_edited")
+    run = ext("E2_edited", edit, ins, "static", expect2)
+    detail["E2 edited (LDM R0, 0FFF), assembled and run again: PASS, first OUT changes"] = (
+        edited != original and run.rc == 0 and "EXTERNAL: PASS" in run.log and outs(run) == want2
+        and want2[0] != want[0])
+    run = ext("E3_observe", edit, ins, "static")
+    detail["E3 edited, no expectation: DONE with the same OUT values"] = (
+        run.rc == 0 and "EXTERNAL: DONE" in run.log and outs(run) == want2)
+    edit.write_bytes(original)
+    run = ext("E4_restored", edit, ins, "static", expect)
+    detail["E4 restored: PASS"] = run.rc == 0 and "EXTERNAL: PASS" in run.log and outs(run) == want
+
+    if gui:
+        g = out / "gui"
+        g.mkdir(parents=True, exist_ok=True)
+        shot = g / "shot.ps1"
+        shot.write_text(GUI_SHOT, encoding="ascii")
+        layout = g / "wave_layout.do"
+
+        def snap(name: str) -> str:
+            return (f"update\nafter 1500\nupdate\ncatch {{exec powershell -NoProfile -ExecutionPolicy Bypass "
+                    f"-File {{{posix(shot)}}} {{{posix(g / name)}}}}}\n")
+        asm2, ins2, _, _ = programs["U2_memory"]
+        steps = g / "gui_steps.tcl"
+        steps.write_text(
+            f"set ASM {{{posix(asm2)}}}\nset IN {{{' '.join(ins2)}}}\n"
+            "if {[catch {do run_external.do} e]} {puts \"GUI-RUN-ERROR $e\"}\n"
+            f"catch {{write format wave {{{posix(layout)}}}}}\n"
+            "catch {add mem /tb_cpu_program/dut/u_ram/ram -addressradix hex -dataradix hex -wordsperline 1}\n"
+            "puts \"GUI-MEMWIN [catch {view memory} e] $e\"\n"
+            "catch {mem display -startaddress 255 -endaddress 255 /tb_cpu_program/dut/u_ram/ram} d\n"
+            "puts \"GUI-MEMDISP [string map {\\n { }} $d]\"\n"
+            + snap("external_memory_window.png") + "catch {view wave}\n" + snap("external_wave_window.png")
+            + "quit -f\n", encoding="ascii")
+        if layout.exists():
+            layout.unlink()
+        run = run_do(pkg, g, "gui_external_U2", None, gui=True, after=f"source {{{posix(steps)}}}", timeout=900)
+        text = layout.read_text(errors="replace") if layout.is_file() else ""
+        missing = [label for label in COURSE_LABELS
+                   if f"-label {{{label}}}" not in text and f"-label {label} " not in text]
+        memdisp = re.search(r"^# GUI-MEMDISP (.*)$", run.log, re.M)
+        words = []
+        if memdisp and ":" in memdisp[1]:
+            for w in memdisp[1].split(":", 1)[1].split():
+                words.append(int(w, 2) if len(w) == 32 and set(w) <= {"0", "1"} else int(w, 16))
+        shots = all((g / n).is_file() and (g / n).stat().st_size > 10000
+                    for n in ("external_memory_window.png", "external_wave_window.png"))
+        detail["G1 GUI: U2 runs, course waves present, Memory window open, M[0FF] = DEADBEFF"] = (
+            "EXTERNAL: DONE U2_memory.asm" in run.log and not re.search(r"^# GUI-RUN-ERROR", run.log, re.M)
+            and text != "" and not missing and re.search(r"^# GUI-MEMWIN 0 ", run.log, re.M) is not None
+            and words[:1] == [0xDEADBEFF] and shots)
+    return all(bool(v) for v in detail.values()), detail
+
+
 # --------------------------------------------------------------------------
 # Individual checks
 # --------------------------------------------------------------------------
@@ -898,6 +1029,7 @@ def validate(pkg: Path, ev: Path, *, suite: str = "package", external: bool = Tr
     checks["equivalence"] = {"result": "PASS" if eq and all(e["result"] == "PASS" for e in eq) else "FAIL",
                              "detail": {"programs": len(eq), "identical": sum(e["result"] == "PASS" for e in eq),
                                         "errors": [x for e in eq for x in e["errors"]]}}
+    record("run_external", check_run_external(pkg, ev, gui))
     matrix: List[dict] = []
     if ta_cases:
         record("ta_import", check_ta_import(pkg, ev, ta_cases))
