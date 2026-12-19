@@ -1,0 +1,18 @@
+variant,change,alms_seed1/2/3,registers_seed1/2/3,fmax_mhz_seed1/2/3,verification,decision,reason
+base,"Release 012 baseline (PR 13, c38ba7e)",653 / 655 / 652,646 / 646 / 651,91.2 / 89.6 / 91.8,reference: full release-012 regression,baseline,-
+d_nobypass,Diagnostic: no same-cycle WB-to-ID bypass in the RF (functionally wrong),623,652,88.0,not run (diagnostic only),diagnostic,sizes the bypass: about 30 ALMs
+d_norst,"Diagnostic: no RF reset at all (release-011 semantics, fails TA cases)",611,647,90.7,not run (diagnostic only),diagnostic,sizes the reset: about 42 ALMs; the read multiplexers become 7-input functions (139 vs 9)
+d_ldmsigned,Diagnostic: LDM sign-extended (functionally wrong),643,653,91.6,not run (diagnostic only),diagnostic,"sizes the LDM zero-extension: about 10 ALMs, partly fitter noise"
+a_rf_explicit,RF write as explicit per-register enables with reset priority,653,646,91.2,not needed: identical netlist,rejected,identical synthesis result to the indexed assignment
+l1_late,"Register file read in EX1 at registered ex1_ra/ex1_rb, no ID bypass (forward 11 from WB)",648,613,88.3,"PASS: 75/75 tests, suites reference+dsp_only both modes, fuzz 80/80",rejected,-5 ALMs only; -33 registers; lower Fmax
+l2_late_byp,"Register file read in EX1, RF bypass serves the WB source (3:1 forwarding)",631,610,84.0,"PASS: 75/75, suites, fuzz 80/80",rejected,beaten by the valid mask; does not combine with it (l2v)
+r3_aclr,RF cleared by asynchronous reset instead of synchronous,644,650,90.7,"PASS: 75/75, suites, fuzz 80/80",rejected,-9 ALMs; any reset on the 256 flip-flops blocks the 7-input read multiplexers
+l1r3,l1_late + asynchronous RF clear,653,624,83.8,"PASS: 75/75, suites, fuzz 80/80",rejected,no gain
+l2r3,l2_late_byp + asynchronous RF clear,633,617,84.0,not run,rejected,no gain over l2_late_byp
+r1_valid,8-bit valid mask cleared by reset; the 256 RF flip-flops have no reset; ramstyle logic,622 / 626 / 636,658 / 656 / 663,93.3 / 93.3 / 89.7,"PASS: 75/75, suites, fuzz 80/80; final full regression (see report)",ACCEPTED,median -27 ALMs over three seeds; dynamic 680 -> 657
+l1v / l2v (no attribute),Late read + valid mask without ramstyle,501 / 561,433 / 433,88.2 / 85.3,n/a,INVALID,Quartus mapped the register file into 2 M10Ks (forbidden); caught by build.py
+l1v,l1_late + valid mask (ramstyle logic),675,620,87.6,not run,rejected,worse than either part alone
+l2v,l2_late_byp + valid mask (ramstyle logic),654,615,85.9,"PASS: 75/75, suites, fuzz 80/80",rejected,worse than r1_valid
+s1_store,"r1_valid + store payload through the ALU (PASS_B), STD base in ex2_b_low, no 20-bit EX2 mux",638,655,89.0,"PASS: 75/75, suites, fuzz 80/80",rejected,+16 ALMs against r1_valid
+z1_sclr,r1_valid + invalid-register zero applied by synchronous clear of ex1_a/ex1_b,628,657,90.4,not run,rejected,"+6 ALMs against r1_valid (noise level, no gain)"
+f1_arb,r1_valid + redundant reset term removed from the frontend RAM address mux,625 / 623 / 623,655 / 656 / 658,89.6 / 93.0 / 87.9,"screen started, not needed",rejected,"median -3 against r1_valid, inside seed noise and worse on the default seed; leaves proven frontend logic untouched"

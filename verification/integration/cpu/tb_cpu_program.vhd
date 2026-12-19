@@ -43,9 +43,10 @@
 --     SHR, SHL), in program order, with the CCR after its EX1 edge.
 --   * EXPECT "FINAL_MEM" may be given up to 64 times.
 --   * regs_view(0..7): R0..R7 as an instruction reads them, for the waves.
---     The flip-flop register file is shown as stored. The block-RAM register
---     file (USE_SYNC_RF) is not cleared by reset; a register whose valid bit
---     is '0' reads 0, so the view shows 0 for it (rf_valid_view = the mask).
+--     Neither register file clears its storage on reset: both keep an 8-bit
+--     valid mask, and a register whose valid bit is '0' reads 0, so the view
+--     shows 0 for it (rf_valid_view = the mask). The final register check
+--     compares this view with the committed writes.
 --     Read-only: nothing in the DUT is driven or forced.
 --   * A register write, OUT, RAM write or CCR that holds U, X, Z, W or -
 --     fails a checked run; observe mode logs it as UNKNOWN_VALUE.
@@ -290,11 +291,21 @@ begin
 
   g_view_ff : if not USE_SYNC_RF generate
     view_proc : process
-      alias v_regs is << signal .tb_cpu_program.dut.cpu_backend_i.u_rf.regs : reg_file_t >>;
+      alias v_regs  is << signal .tb_cpu_program.dut.cpu_backend_i.u_rf.regs : reg_file_t >>;
+      alias v_valid is << signal .tb_cpu_program.dut.cpu_backend_i.u_rf.g_async.valid :
+                          std_logic_vector(NUM_REGS-1 downto 0) >>;
     begin
-      regs_view     <= v_regs;
-      rf_valid_view <= (others => '1');
-      wait on v_regs;
+      for i in 0 to NUM_REGS-1 loop
+        if v_valid(i) = '1' then
+          regs_view(i) <= v_regs(i);
+        elsif v_valid(i) = '0' then
+          regs_view(i) <= (others => '0');
+        else
+          regs_view(i) <= (others => 'U');   -- before the first reset
+        end if;
+      end loop;
+      rf_valid_view <= v_valid;
+      wait on v_regs, v_valid;
     end process view_proc;
   end generate g_view_ff;
 

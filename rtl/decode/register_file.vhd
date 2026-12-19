@@ -21,8 +21,13 @@
 -- read registers before writing them and expect 0 (TwoOperand: "R7 = 0 after
 -- reset"); the handout asks to reset all components. This replaces Phase 2A
 -- assumption A08 (no register reset).
---   SYNC_READ = false: the eight registers are flip-flops with a synchronous
---     clear.
+--   SYNC_READ = false: the bank is 256 flip-flops without a reset. An 8-bit
+--     valid mask (8 more flip-flops) is cleared by reset and set by each
+--     write; qa and qb read 0 for a register whose bit is '0', unless the WB
+--     write of that same edge supplies it (the bypass). Clearing the 256
+--     flip-flops themselves cost about 30 ALMs in Quartus 20.1: their reset
+--     blocks the 7-input read multiplexers (docs/reports/013-reference-area.md).
+--     The ramstyle attribute keeps the bank in logic, never block RAM or MLAB.
 --   SYNC_READ = true: the array stays block RAM and is not cleared. An 8-bit
 --     valid mask is cleared by reset and set by each write; va and vb are
 --     valid(ra) and valid(rb) before the edge. The caller replaces the array
@@ -64,7 +69,19 @@ entity register_file is
 end entity register_file;
 
 architecture rtl of register_file is
+  -- SYNC_READ = false: the bank must stay flip-flops, never block RAM or MLAB
+  -- (it has no reset, so Quartus could otherwise map it to memory).
+  function rf_style(sync : boolean) return string is
+  begin
+    if sync then
+      return "M10K";
+    end if;
+    return "logic";
+  end function;
+
   signal regs : reg_file_t;
+  attribute ramstyle : string;
+  attribute ramstyle of regs : signal is rf_style(SYNC_READ);
 
   -- v(idx) as a mux of comparisons: an undefined idx (before the first reset
   -- in simulation) gives '0' without a to_integer warning.
@@ -79,24 +96,36 @@ architecture rtl of register_file is
   end function;
 begin
   g_async : if not SYNC_READ generate
-    -- Flip-flop bank with synchronous clear.
+    signal valid : std_logic_vector(NUM_REGS-1 downto 0);
+  begin
+    -- Flip-flop bank: one write port, no reset (the valid mask clears).
     write_proc : process (clk)
     begin
       if rising_edge(clk) then
-        if rst = '1' then
-          regs <= (others => (others => '0'));
-        elsif we = '1' then
+        if we = '1' then
           regs(to_integer(unsigned(waddr))) <= wdata;
         end if;
       end if;
     end process write_proc;
 
-    -- Independent combinational reads with same-cycle write-through bypass.
+    valid_proc : process (clk)
+    begin
+      if rising_edge(clk) then
+        if rst = '1' then
+          valid <= (others => '0');
+        elsif we = '1' then
+          valid(to_integer(unsigned(waddr))) <= '1';
+        end if;
+      end if;
+    end process valid_proc;
+
+    -- Independent combinational reads with same-cycle write-through bypass;
+    -- a register not written since reset reads 0.
     qa <= wdata when (we = '1' and waddr = ra) else
-          regs(to_integer(unsigned(ra)));
+          regs(to_integer(unsigned(ra))) when pick(valid, ra) = '1' else (others => '0');
 
     qb <= wdata when (we = '1' and waddr = rb) else
-          regs(to_integer(unsigned(rb)));
+          regs(to_integer(unsigned(rb))) when pick(valid, rb) = '1' else (others => '0');
 
     qa_reg <= (others => '0');
     qb_reg <= (others => '0');

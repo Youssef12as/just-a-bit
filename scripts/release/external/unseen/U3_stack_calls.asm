@@ -1,0 +1,36 @@
+# U3: nested calls, stack and SWAP (all numbers in hex)
+.ORG 0
+200
+.ORG 200
+LDM R1, 6
+LDM R2, 0
+CALL 400           # recursive sum R2 = 6+5+...+1
+OUT R2
+PUSH R2
+PUSH R1
+POP R3
+POP R4
+SWAP R3,R4
+OUT R3
+OUT R4
+SWAP R3,R3         # a register with itself
+OUT R3
+CALL 500
+OUT R7
+HLT
+.ORG 400
+ADD R2,R2,R1
+IADD R1,R1,FFFF
+JZ 410
+CALL 400
+.ORG 410
+RET
+.ORG 500
+PUSH R2
+PUSH R3
+LDM R2, 11
+LDM R3, 22
+ADD R7,R2,R3
+POP R3
+POP R2
+RET

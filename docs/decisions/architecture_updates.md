@@ -13,7 +13,7 @@ This addendum applies to component development. Course requirements and confirme
 | A05 | Decimal by default, explicit 0x hex, .org and .word. Release 012 adds `--hex`: every number is hexadecimal, as in the TA test files, and a bare number line is a data word. | Assembler only |
 | A06 | Team reports a one-cycle hardware interrupt. Preserve a pending pulse until accepted, subject to reset and committed halt. | Interrupt controller |
 | A07 | Team reports hardware priority on simultaneous HWINT and software INT. Resume at any deferred valid INT exactly once. | Interrupt controller |
-| A08 | **Resolved in release 012:** reset clears R0-R7 (handout advice 13, "always reset all components"; the TA cases read registers that were never written and expect 0). The logic register file clears its flip-flops; the block-RAM register file keeps its array (no bulk RAM reset) and clears an 8-bit valid mask, and a register whose bit is 0 reads as 0 until its first write. CCR resets to zero. Writes during reset stay blocked. | `register_file` (`rst`, `va`/`vb`), `cpu_backend` read-select |
+| A08 | **Resolved in release 012:** reset clears R0-R7 (handout advice 13, "always reset all components"; the TA cases read registers that were never written and expect 0). Both register files keep their storage and clear an 8-bit valid mask instead, and a register whose bit is 0 reads as 0 until its first write: the block-RAM file because a RAM cannot be bulk-reset, the flip-flop file since release 013 because clearing its 256 flip-flops cost about 30 ALMs (docs/reports/013-reference-area.md). CCR resets to zero. Writes during reset stay blocked. | `register_file` (`rst`, `va`/`vb`), `cpu_backend` read-select |
 
 ## Decisions affecting this phase
 
