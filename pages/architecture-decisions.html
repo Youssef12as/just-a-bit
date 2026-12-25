@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Just a Bit · Architecture Decisions &amp; Final RTL Delta</title>
+<style>
+:root { color-scheme: dark; --bg:#0d1117; --panel:#161b22; --ink:#e6edf3; --cream:#f4ebd9; --muted:#8b949e; --line:#30363d; --sage:#9bb077; --blue:#58a6ff; }
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif}
+main{max-width:920px;margin:0 auto;padding:28px clamp(16px,3vw,32px) 56px}
+h1,h2{color:var(--cream);margin:0 0 10px}
+h1{font-size:clamp(22px,3.5vw,32px)}
+h2{font-size:19px;margin-top:22px;padding-bottom:6px;border-bottom:1px solid var(--line)}
+nav{display:flex;flex-wrap:wrap;gap:10px;margin:12px 0 18px}
+nav a{padding:4px 10px;border-radius:6px;background:var(--panel);border:1px solid var(--line);color:var(--ink);text-decoration:none;font-size:14px}
+nav a:hover{border-color:var(--sage);color:var(--cream)}
+section{margin:16px 0;padding:18px;background:var(--panel);border:1px solid var(--line);border-radius:12px}
+ul{margin:8px 0;padding-left:22px}
+li+li{margin-top:8px}
+code{background:#21262d;border:1px solid #30363d;padding:1px 6px;border-radius:4px;color:var(--cream);font-size:13.5px}
+.delta{background:rgba(155,176,119,0.10);border:1px solid rgba(155,176,119,0.45);border-left:4px solid var(--sage)}
+.note{color:var(--muted);font-size:14px}
+</style>
+</head>
+<body>
+<main>
+  <h1>Locked Architecture Decisions &amp; Final RTL Updates</h1>
+  <nav>
+    <a href="index.html">← Back to Cycle Walkthrough</a>
+    <a href="schematic-edit-guide.html">Six Schematic Edits</a>
+  </nav>
+  <p class="note">Baseline decisions locked before Phase 2 RTL implementation, annotated with the final updates from Releases 012–014 so readers never confuse historical Phase 1 conventions with the shipping processor.</p>
+
+  <section class="delta">
+    <h2>Final RTL updates (Releases 012–014)</h2>
+    <ul>
+      <li><strong>LDM zero-extension (Release 012):</strong> <code>LDM</code> zero-extends its 16-bit immediate to 32 bits (<code>LDM R2, 0xFFFF → 0x0000FFFF</code>). <code>IADD</code> remains sign-extended (<code>IADD R1, R1, 0xFFFF</code> subtracts 1).</li>
+      <li><strong>Register reset via 8-bit valid mask (Releases 012–013):</strong> Reset clears <code>R0–R7</code> logically so unwritten registers read <code>0</code> until first write. Clearing an 8-bit valid mask instead of resetting 256 flip-flops saves ~30 ALMs in the Reference build (653 → 622 ALMs) while preserving identical cycle-by-cycle behavior.</li>
+      <li><strong>Global 2-bit dynamic branch predictor (Release 014):</strong> Replaces the eight per-address saturating counters with a single global 2-bit FSM (reset to weak not-taken <code>01</code>; taken transitions <code>00→01</code> else <code>11</code>; not-taken transitions <code>11→10</code> else <code>00</code>), reducing Reference dynamic build overhead from 657 to 637 ALMs (2 flip-flops).</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>Widths &amp; datapath</h2>
+    <ul>
+      <li><code>IF/ID</code> stores only active Word 1 bits <code>Inst[31:17]</code> (15 bits); bits <code>[16:0]</code> are reserved zeros.</li>
+      <li>Unified RAM is <code>4096 × 32</code> on synchronous M10K with a 12-bit address. <code>PC</code>, <code>next_seq_pc</code>, <code>SP</code>, <code>EX2Res</code>, and <code>EX1/EX2.Imm</code> are 12 bits internally (modulo 4096).</li>
+      <li>Saved PC values zero-extend 12→32 by wiring at <code>MemDataSel</code> for stack pushes; returns/vectors slice <code>RAM_q[11:0]</code>. Register specifiers are 3 bits across all pipeline stages.</li>
+      <li>One 32-bit logical barrel shifter is shared across <code>SHL</code> and <code>SHR</code> (production ALU uses rotate-and-mask in series with the shared adder, no result mux). Count <code>0</code> preserves <code>C</code>; counts <code>1–31</code> latch last bit shifted out; counts <code>≥ 32</code> force <code>Y = 0, C = 0</code>.</li>
+      <li>Rising-edge register-file writes with per-port WB-to-ID bypass. <code>R0</code> is writable and participates in forwarding and hazard checks.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>Pipeline, RAM arbitration &amp; prediction</h2>
+    <ul>
+      <li>Free-running back end (<code>EX1 → WB</code>): stalls hold <code>IF/ID</code> and inject zeroed control bubbles into <code>ID/EX1</code> while older instructions drain.</li>
+      <li>Two-word instructions hold Word 1 in <code>IF/ID</code> and issue Word 1 controls together with <code>RAM_q[15:0]</code> into <code>ID/EX1</code> on Word 2 arrival (no extra assembly latch).</li>
+      <li>Flush-safe RAM default address selects <code>PC</code> when memory controls are zero. Single-driver <code>SP</code> mux resets to <code>0xFFF</code> and shares <code>EX2</code> and interrupt FSM updates.</li>
+      <li>2-bit registered <code>Mem_Owner_FF</code> (<code>NONE</code>, <code>FETCH</code>, <code>WB_DATA</code>, <code>PC_TARGET</code>) routes direct synchronous <code>RAM_q</code> to WB without a second read register.</li>
+      <li>Static not-taken is the default ranking configuration; optional 2-bit dynamic prediction is selected via VHDL generic <code>ENABLE_DYNAMIC_PREDICTOR</code>.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>Instruction-specific control</h2>
+    <ul>
+      <li><strong>SWAP:</strong> Two-step decode sequence selecting destination before <code>ID/EX1</code> (Step 0: <code>Rdst / PASS_B</code>, Step 1: <code>Rb / PASS_A</code>), masking Step 0 self-forwarding on <code>FA</code>.</li>
+      <li><strong>Interrupts &amp; Reset:</strong> <code>INT/RST FSM</code> owns stack push and vector read across consecutive RAM cycles (<code>M[0]</code> reset with no push, <code>M[1]</code> HWINT, <code>M[2+idx]</code> SWINT). <code>RTI</code> restores <code>Shadow CCR</code> on its matching stack reply; <code>RET</code> preserves <code>CCR</code>.</li>
+      <li><strong>SETC &amp; OUT:</strong> <code>SETC</code> drives constant <code>'1'</code> into <code>C</code> without altering <code>Z</code> or <code>N</code>. <code>OUT</code> latches a held top-level register on valid WB commit.</li>
+    </ul>
+  </section>
+</main>
+</body>
+</html>

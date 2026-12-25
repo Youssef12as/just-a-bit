@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Just a Bit · Six Schematic Edits (Historical Phase 1 → Phase 2)</title>
+<style>
+:root { color-scheme: dark; --bg:#0d1117; --panel:#161b22; --panel-alt:#1c222b; --ink:#e6edf3; --cream:#f4ebd9; --muted:#8b949e; --line:#30363d; --sage:#9bb077; --blue:#58a6ff; }
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif}
+main{max-width:1120px;margin:0 auto;padding:24px clamp(14px,3vw,32px) 56px}
+h1,h2,p{margin:0 0 10px}
+h1{color:var(--cream);font-size:clamp(22px,3.5vw,32px)}
+h2{color:var(--cream);font-size:19px}
+nav{display:flex;flex-wrap:wrap;gap:8px 10px;margin:14px 0}
+nav a{padding:4px 10px;border-radius:6px;background:var(--panel);border:1px solid var(--line);color:var(--ink);text-decoration:none;font-size:14px}
+nav a:hover{border-color:var(--sage);color:var(--cream)}
+a{color:var(--blue)}
+section{margin:16px 0;padding:18px;background:var(--panel);border:1px solid var(--line);border-radius:12px}
+figure{margin:12px 0}
+figcaption{font-size:13px;color:var(--muted);margin-top:5px}
+.crop{display:block;width:100%;height:auto;background:#141414;border:1px solid var(--line);border-radius:7px}
+.remove,.add{fill:none;stroke-width:2.6px;vector-effect:non-scaling-stroke;stroke-linecap:round;stroke-linejoin:round}
+.remove{stroke:#ff676c;stroke-dasharray:7 5}
+.add{stroke:#63ef9d}
+.tag{font-weight:700;paint-order:stroke;stroke:#101b16;stroke-width:4px;stroke-linejoin:round;fill:#baffd4}
+.legend{display:flex;gap:18px;flex-wrap:wrap;font-size:14px;color:var(--muted);margin-bottom:8px}
+.key{display:inline-block;width:26px;border-top:3px solid #63ef9d;margin-right:6px;vertical-align:middle}
+.key.red{border-top:3px dashed #ff676c}
+.flow{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:13px}
+.flow span{padding:5px 9px;background:rgba(155,176,119,0.12);border:1px solid rgba(155,176,119,0.5);border-radius:6px;color:var(--cream)}
+.flow b{color:var(--sage)}
+.why{margin:12px 0 0;color:var(--ink)}.why strong{color:var(--sage)}
+code{overflow-wrap:anywhere;background:#21262d;padding:1px 6px;border-radius:4px;color:var(--cream)}
+ol{padding-left:22px}li{margin:5px 0}
+table{border-collapse:collapse;width:100%;font-size:14px;margin-top:8px}
+td,th{border:1px solid var(--line);padding:7px 9px;text-align:left}
+th{background:var(--panel-alt);color:var(--cream)}
+.table{overflow:auto}
+.banner{margin:0 0 14px;padding:11px 15px;border-radius:10px;background:rgba(224,163,66,0.10);border:1px solid rgba(210,153,34,0.45);border-left:4px solid #d29922;font-size:14px}
+</style>
+</head>
+<body>
+<main>
+  <h1>Six Edits to the Historical Phase 1 Schematic</h1>
+  <p style="color:var(--muted)">Engineering transition guide documenting the six structural fixes applied between the Phase 1 colored drawing and Phase 2 RTL.</p>
+  <div class="banner"><strong>Historical context:</strong> The background crops come from the original Phase 1 schematic (<code>colored-datapath.png</code>). All six fixes below are implemented in the final VHDL RTL, alongside later Release 012–014 updates (zero-extended <code>LDM</code>, 8-bit register-reset valid mask, and global 2-bit predictor).</div>
+  <div class="legend"><span><i class="key red"></i>Remove or disconnect</span><span><i class="key"></i>Add or reconnect</span></div>
+  <nav id="nav"><a href="index.html">← Back to Cycle Walkthrough</a><a href="architecture-decisions.html">Architecture Decisions</a></nav>
+  <div id="guide"></div>
+</main>
+<script>
+const edits=[
+ {title:"Single-driver SP circuit",short:"SP",
+  views:[{box:[2780,817,421,160],caption:"EX2 stack circuit. Replace the parallel ±1 paths and the independent FSM input to SP.",
+   remove:["M 2858 849 H 2909 V 970 H 2858 Z","M 3004 854 H 3048 V 962 H 3004 Z","M 2942 975 V 924"],
+   add:["M 2980 908 H 2963","M 2924 908 H 2907 V 839 H 3058"],labels:[[2810,837,"FSM/SP control"],[3052,838,"SP feedback [11:0]"]]}],
+  flow:["EX2 accepted stack op or FSM","SP_En / Is_Pop / reset select","12-bit SP ± 1 / hold / reset mux","SP[11:0]"],
+  actions:["Use one 12-bit add/sub. Is_Pop = 0 chooses −1, and Is_Pop = 1 chooses +1. SP_En = 0 holds SP.","Route FSM updates and reset initialization (0xFFF) through the shared SP mux. Keep old SP as the push address and SP+1 as the pop address. Update SP at the accepted stack operation."],
+  why:"A cleared control bundle holds SP. The pipeline and FSM share one write path, so one accepted operation causes one pointer update."},
+ {title:"EX1/EX2 control flush mux",short:"Control mux",
+  views:[{box:[1540,492,960,244],caption:"Three control groups enter the old four-way selector. Replace that selector at the EX1/EX2 control input.",
+   remove:["M 2204 511 H 2267 V 645 H 2204 Z","M 2180 543 H 2208 M 2180 566 H 2208 M 2180 592 H 2208 M 2164 614 H 2208"],
+   add:["M 2132 536 H 2184 V 571 H 2223","M 2132 564 H 2184 M 2132 595 H 2184 V 571","M 2169 625 H 2200 V 601 H 2223","M 2290 582 H 2320 V 706 H 2454 M 2320 645 H 2454 M 2320 678 H 2454","M 2223 550 L 2290 570 V 598 L 2223 618 Z"],labels:[[2249,542,"2:1"],[2125,629,"All zeros"],[2035,523,"Pack WB + MEM + EX2"]]}],
+  flow:["{WB, MEM, EX2} or all zeros","2:1 selected by kill_into_EX1_EX2","EX1/EX2 control bits"],
+  actions:["Pack all three bundles in input 0. Input 1 is the same-width zero vector. Fan the output back into its corresponding register fields.","Keep data inputs wired as drawn. Drive the selector with the kill for the incoming younger entry."],
+  why:"An LDD needs both MEM read and WB register-write control. Flushing the entire bundle suppresses side effects without clearing the data registers."},
+ {title:"SWAP destination and forwarding",short:"SWAP",
+  views:[{box:[1040,723,574,423],caption:"Decode and register file. Move destination selection to the input of ID/EX1.",
+   remove:["M 1210 980 H 1266 V 1081 H 1210 Z","M 1262 1033 H 1298","M 1239 973 V 996"],
+   add:["M 1462 1041 L 1501 1055 V 1074 L 1462 1088 Z","M 1501 1065 H 1520 V 1077 H 1554","M 1276 1121 V 974 H 1314"],labels:[[1480,1029,"Rdst mux"],[1387,1117,"WB.Rdst to RF"]]},
+   {box:[1910,228,725,227],caption:"Forwarding Unit. Add a step bit from the instruction in EX1.",
+   remove:[],add:["M 2192 439 H 2340 V 430"],labels:[[2159,426,"ID/EX1.SwpStep"]]}],
+  flow:["Step 0: Rdst / PASS_B","Step 1: Rb / PASS_A","Selected Rdst → ID/EX1 → WB"],
+  actions:["Reconnect the RF write address to WB.Rdst. Carry SwpStep with the SWAP into EX1 and wire it into the Forwarding Unit.","When Step 1 detects Step 0's own write as an EX1/EX2 match, suppress select 01 for that source. Keep other eligible producers selectable."],
+  why:"Each write carries the right destination to WB. Step 1 reads the original operand instead of forwarding the value Step 0 just replaced it with."},
+ {title:"Separate RET, RTI and SETC",short:"RET / RTI / SETC",
+  views:[{box:[1922,633,595,306],caption:"CCR near EX1. Replace the shared return-driven restore select and add a dedicated C input.",
+   remove:["M 2293 925 V 805"],
+   add:["M 2295 904 V 814","M 2310 903 H 2356 V 827","M 2203 666 H 2337 V 747"],labels:[[2231,890,"RTI reply only"],[2390,873,"SETC → C := '1'"]]},
+   {box:[2260,82,1038,693],caption:"Bring the accepted return redirect to the younger-entry kill controls.",
+   remove:[],add:["M 3261 478 H 3177 V 614 M 3177 478 H 2477 V 611"],labels:[[2870,462,"RET/RTI reply: kill younger through EX2/MEM"]]}],
+  flow:["Is_RET or Is_RTI + matching reply → Load_PC_Mem","Is_RTI + matching reply → Shadow CCR restore","SETC → C data '1'"],
+  actions:["Carry separate Is_RET and Is_RTI controls. In MEM, qualify the restore with Is_RTI and the accepted stack reply. Both returns load PC.","On redirect, kill younger IF/ID, ID/EX1, EX1/EX2 and EX2/MEM entries. Keep the return side effects. Inside CCR, select constant '1' for C when SETC commits, preserving Z and N."],
+  why:"RET preserves CCR, and RTI restores CCR at the same response that supplies the return PC. SETC works independently of the ALU output."},
+ {title:"Branch correction and safe RAM address selection",short:"Branch / RAM",
+  views:[{box:[1620,76,1450,775],caption:"EX2 branch outcome and saved prediction reach the HDU. Insert or label the qualified mismatch logic.",
+   remove:[],add:["M 2960 722 H 3011 V 151 H 1931","M 2588 151 H 2300 V 175","M 2299 138 H 2630 V 177 H 2299 Z"],labels:[[2474,165,"Actual_Taken XOR Decision"]]},
+   {box:[3230,820,760,176],caption:"MEM address selection. Relabel or rewire the all-zero select path so it chooses PC.",
+   remove:["M 3303 893 H 3327","M 3295 884 H 3329 V 915 H 3295 Z"],add:["M 3286 951 H 3304","M 3380 963 H 3497"],labels:[[3438,956,"MemAddrSel = 0 → PC"]]}],
+  flow:["EX2 conditional branch enable + (Actual_Taken XOR saved Decision)","wrong_branching → recovery PC + younger kill","RAM address select 0 → PC"],
+  actions:["Use the decision saved with that same conditional branch. Route the mismatch to the HDU/PC correction select, invalidate stale wrong-path fetch replies, and preserve older work.","Ensure the zeroed memory address controls pick PC through the full mux chain. Rewrite the encoding or rewire the mux inputs together with their labels."],
+  why:"A mismatch selects recovery only for a real branch. After control flush, the default RAM address belongs to Fetch."},
+ {title:"INT/RST request and reply sequence",short:"INT / RST",
+  views:[{box:[0,1442,719,413],caption:"FSM state sketch. Replace the direct PC ← index state with separate request and reply states.",
+   remove:["M 219 1642 H 349 V 1709 H 219 Z","M 548 1547 H 646"],
+   add:["M 333 1714 H 684 V 1676","M 548 1616 H 684"],labels:[[524,1734,"Vector request → wait for reply"],[570,1605,"Vector address [11:0]"]]},
+   {box:[1740,1441,565,330],caption:"Vector-select and FSM wiring. Add a reset-select input and tag the accepted vector read.",
+   remove:["M 1880 1554 H 1933 V 1659 H 1880 Z"],add:["M 1825 1664 H 1880 V 1639","M 1930 1608 H 1972","M 2177 1570 H 2279"],labels:[[1795,1681,"RST: 0x000"],[2234,1558,"Mem_Owner_FF"]]}],
+  flow:["Pending / drain","Stack write if IRQ or INT","Vector read request","Tagged RAM reply → Load_PC_Mem"],
+  actions:["Select 0x000 for RST, 0x001 for HW interrupt, and 0x002 + idx for software INT. RST skips the stack push. Entry SP updates use the mux in edit 1.","Assert MemWrite for the accepted push and MemRead in a later vector request cycle. On accepted vector read, register the PC-target owner. In the response cycle, Load_PC_Mem selects RAM_q[11:0]."],
+  timing:true,
+  why:"A single-port RAM cannot accept the stack write and vector read together. The delayed owner identifies when RAM_q contains the vector contents that belong in PC."}
+];
+const ns="http://www.w3.org/2000/svg";
+function node(tag, attributes={}, nameSpace=null){
+ const el=nameSpace?document.createElementNS(nameSpace,tag):document.createElement(tag);
+ for(const [key,value] of Object.entries(attributes)) el.setAttribute(key,value);
+ return el;
+}
+function text(tag,value,attrs={}){
+ const el=node(tag,attrs); el.textContent=value; return el;
+}
+function crop(view){
+ const fig=node("figure");
+ const svg=node("svg",{class:"crop",viewBox:view.box.join(" "),role:"img","aria-label":view.caption,style:"aspect-ratio:"+view.box[2]+"/"+view.box[3]},ns);
+ svg.append(node("image",{href:"colored-datapath.png",width:4716,height:1855},ns));
+ for(const [paths,kind] of [[view.remove,"remove"],[view.add,"add"]])
+  for(const d of paths) svg.append(node("path",{d,class:kind},ns));
+ for(const [x,y,value] of view.labels){
+  const tag=node("text",{x,y,class:"tag","font-size":Math.max(13,view.box[2]/67),"text-anchor":"middle"},ns);
+  tag.textContent=value; svg.append(tag);
+ }
+ fig.append(svg,text("figcaption",view.caption));
+ return fig;
+}
+for(const [i,edit] of edits.entries()){
+ const id="edit-"+(i+1);
+ document.querySelector("nav").append(text("a",(i+1)+". "+edit.short,{href:"#"+id}));
+ const section=node("section",{id});
+ section.append(text("h2",(i+1)+". "+edit.title),...edit.views.map(crop));
+ const flow=node("div",{class:"flow","aria-label":"Proposed wiring"});
+ edit.flow.forEach((label,index)=>{if(index)flow.append(text("b","→"));flow.append(text("span",label));});
+ const actions=node("ol");actions.append(...edit.actions.map(value=>text("li",value)));
+ section.append(flow,actions);
+ if(edit.timing){
+  const div=node("div",{class:"table"});
+  div.innerHTML="<table><thead><tr><th>Cycle</th><th>RAM action</th><th>Owner / PC control</th></tr></thead><tbody><tr><td>N−1 (IRQ/INT only)</td><td>Stack write accepted</td><td>Update SP once; Load_PC_Mem = 0</td></tr><tr><td>N</td><td>Vector read accepted</td><td>Register PC-target owner; Load_PC_Mem = 0 for this request</td></tr><tr><td>N+1</td><td>Matching RAM_q response</td><td>Owner = PC-target; Load_PC_Mem = 1 and PC_Write = 1</td></tr></tbody></table>";
+  section.append(div);
+ }
+ const why=node("p",{class:"why"});why.append(text("strong","Why: "),document.createTextNode(edit.why));section.append(why);
+ document.getElementById("guide").append(section);
+}
+</script>
+</body>
+</html>
