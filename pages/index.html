@@ -1,0 +1,808 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Just a Bit · Interactive trace</title>
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #0d1117;
+  --surface: #141922;
+  --surface-alt: #1b222d;
+  --ink: #e6edf3;
+  --ivory: #f4ebd9;
+  --muted: #8b949e;
+  --line: #2d3542;
+  --sage: #9bb077;
+  --sage-soft: rgba(155, 176, 119, 0.14);
+  --sage-ring: rgba(155, 176, 119, 0.55);
+  --coral: #ff5a52;
+  --blue: #58a6ff;
+  --radius: 10px;
+}
+* { box-sizing: border-box; }
+html, body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg);
+  color: var(--ink);
+  overflow-x: hidden;
+  font: 15px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+main {
+  max-width: 1340px;
+  width: 100%;
+  margin: 0 auto;
+  padding: 14px clamp(12px, 2.4vw, 28px) 36px;
+}
+h1, h2, h3, p { margin: 0 0 8px; }
+a { color: var(--blue); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code, bdi, .ltr { direction: ltr; unicode-bidi: isolate; }
+code {
+  font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  background: #21262d;
+  border: 1px solid #30363d;
+  border-radius: 5px;
+  padding: 1px 6px;
+  color: var(--ivory);
+}
+
+/* Calm, compact single-row header */
+.header-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 20px;
+  margin-bottom: 12px;
+}
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+}
+.brand img {
+  width: 42px;
+  height: 42px;
+  object-fit: contain;
+  flex-shrink: 0;
+}
+.brand h1 {
+  font-size: clamp(19px, 2.2vw, 23px);
+  line-height: 1.2;
+  color: var(--ivory);
+  margin: 0;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+.brand .context {
+  margin: 1px 0 0;
+  font-size: 13.5px;
+  color: var(--muted);
+}
+
+/* Prominent, unmistakable selector bar */
+.selector-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+}
+.field {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.field label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ivory);
+  white-space: nowrap;
+}
+.field.secondary label {
+  color: var(--muted);
+  font-weight: 500;
+}
+.select-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+}
+.select-wrap select {
+  appearance: none;
+  -webkit-appearance: none;
+  font: 600 14px/1.3 inherit;
+  color: var(--ivory);
+  background: var(--surface);
+  border: 1.5px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 34px 8px 12px;
+  min-height: 40px;
+  cursor: pointer;
+  max-width: 100%;
+  transition: border-color .15s, box-shadow .15s, background .15s;
+}
+.select-wrap::after {
+  content: "";
+  position: absolute;
+  right: 12px;
+  width: 10px;
+  height: 10px;
+  pointer-events: none;
+  background-repeat: no-repeat;
+  background-position: center;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath fill='none' stroke='%239bb077' stroke-width='2' stroke-linecap='round' stroke-linejoin='round' d='M2.5 4.5 6 8l3.5-3.5'/%3E%3C/svg%3E");
+}
+/* Primary "Choose instruction" control gets a calm, restrained sage outline */
+#focusOpcode {
+  border-color: var(--sage-ring);
+  background: linear-gradient(180deg, rgba(155, 176, 119, 0.08), var(--surface));
+  min-width: 170px;
+}
+#focusOpcode[data-active="true"] {
+  border-color: var(--sage);
+  box-shadow: 0 0 0 2px rgba(155, 176, 119, 0.18);
+}
+#examples {
+  font-weight: 500;
+  color: var(--ink);
+  max-width: min(100%, 275px);
+}
+#examples[data-active="true"] {
+  border-color: rgba(244, 235, 217, 0.45);
+  color: var(--ivory);
+}
+.select-wrap select:hover { border-color: var(--sage); }
+.select-wrap select:focus-visible,
+button:focus-visible,
+summary:focus-visible,
+a:focus-visible,
+input:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+
+/* Primary trace workspace */
+.workspace {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 12px 14px 14px;
+}
+
+/* Compact stepper & view toolbar */
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin-bottom: 10px;
+}
+.tool-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+button {
+  font: 500 13.5px/1.2 inherit;
+  cursor: pointer;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--ink);
+  background: var(--surface-alt);
+  padding: 7px 12px;
+  min-height: 36px;
+  transition: border-color .15s, background .15s, color .15s;
+}
+button:hover:not(:disabled) { border-color: var(--sage); color: var(--ivory); }
+button:disabled { opacity: .38; cursor: default; }
+button[aria-pressed="true"], #next {
+  background: var(--sage);
+  color: #0d1117;
+  border-color: var(--sage);
+  font-weight: 700;
+}
+button[aria-pressed="true"]:hover:not(:disabled), #next:hover:not(:disabled) {
+  background: #acc089;
+  color: #0d1117;
+}
+.icon-btn {
+  min-width: 36px;
+  padding: 7px 10px;
+  font-weight: 700;
+  font-size: 15px;
+}
+.cycle-counter {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ivory);
+  padding: 0 6px;
+  white-space: nowrap;
+}
+#stage {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--coral);
+  background: rgba(255, 90, 82, 0.10);
+  border: 1px solid rgba(255, 90, 82, 0.30);
+  border-radius: 999px;
+  padding: 3px 10px;
+  white-space: nowrap;
+}
+
+/* Single calm line describing what changes + inline "Show details" disclosure */
+.summary-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 14px;
+  margin-bottom: 10px;
+}
+.one-line {
+  font-size: 14.5px;
+  color: var(--ivory);
+  margin: 0;
+  flex: 1 1 360px;
+  min-width: 0;
+}
+.one-line .step-lead {
+  font-weight: 600;
+}
+.one-line .step-brief {
+  color: var(--muted);
+  font-weight: 400;
+}
+
+/* Collapsed "Show details" disclosure */
+details.inline-details {
+  margin: 0;
+  flex: 0 1 auto;
+}
+details.inline-details[open] {
+  flex: 1 0 100%;
+}
+details.inline-details > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--sage);
+  padding: 4px 10px;
+  border-radius: 7px;
+  border: 1px solid rgba(155, 176, 119, 0.35);
+  background: var(--sage-soft);
+  list-style: none;
+  user-select: none;
+}
+details.inline-details > summary::-webkit-details-marker { display: none; }
+details.inline-details > summary::before {
+  content: "▸";
+  font-size: 11px;
+  transition: transform .15s;
+}
+details.inline-details[open] > summary::before { transform: rotate(90deg); }
+.details-body {
+  margin-top: 10px;
+  padding: 12px 14px;
+  border-radius: 9px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  font-size: 13.5px;
+}
+.details-body p { margin: 0 0 8px; color: var(--ink); }
+.details-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin: 8px 0;
+}
+.run, #signals, #cycleNumbers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  direction: ltr;
+}
+#cycleNumbers { margin: 8px 0; }
+#cycleNumbers button { min-width: 32px; min-height: 30px; padding: 3px 8px; font-size: 12.5px; }
+.hist-note {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+/* Dominant, pan/zoomable datapath canvas */
+figure { margin: 0; }
+#board {
+  position: relative;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  overflow: hidden;
+  background: #141414;
+  touch-action: none;
+  cursor: grab;
+  user-select: none;
+}
+#board.dragging { cursor: grabbing; }
+#sheet {
+  display: block;
+  width: 100%;
+  height: clamp(340px, 60vh, 660px);
+  background: #141414;
+  direction: ltr;
+}
+#sheet > g:not(#trace-layer) { opacity: .62; }
+#trace-layer path {
+  fill: none;
+  stroke: #ff514d;
+  stroke-width: 3px;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+#trace-layer .proposal { stroke-dasharray: 7 5; stroke: #ffa657; }
+#trace-layer rect {
+  fill: #ff514d;
+  fill-opacity: .08;
+  stroke: #ff7771;
+  stroke-width: 1.6px;
+  vector-effect: non-scaling-stroke;
+}
+#trace-layer text {
+  fill: #fff;
+  stroke: #3a1214;
+  stroke-width: 6;
+  paint-order: stroke;
+  font-weight: 700;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif;
+  text-anchor: middle;
+  direction: ltr;
+}
+figcaption {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px 16px;
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+.legend-items { display: flex; flex-wrap: wrap; gap: 6px 16px; }
+.solid, .dash { display: inline-block; width: 22px; vertical-align: middle; margin-inline-end: 6px; }
+.solid { border-top: 2.5px solid #ff514d; }
+.dash { border-top: 2.5px dashed #ffa657; }
+
+/* Bottom collapsed "Explore the logic" disclosure */
+details.logic-disclosure {
+  margin-top: 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  overflow: hidden;
+}
+details.logic-disclosure > summary {
+  cursor: pointer;
+  padding: 12px 16px;
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--ivory);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  list-style: none;
+  user-select: none;
+}
+details.logic-disclosure > summary::-webkit-details-marker { display: none; }
+details.logic-disclosure > summary .sum-left { display: inline-flex; align-items: center; gap: 8px; }
+details.logic-disclosure > summary .sum-left::before {
+  content: "▸";
+  color: var(--sage);
+  font-size: 12px;
+  transition: transform .15s;
+}
+details.logic-disclosure[open] > summary .sum-left::before { transform: rotate(90deg); }
+details.logic-disclosure > summary .sum-hint {
+  font-size: 12.5px;
+  font-weight: 400;
+  color: var(--muted);
+}
+.logic-content {
+  padding: 4px 16px 18px;
+  border-top: 1px solid var(--line);
+}
+.subpanel {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.subpanel:first-child { margin-top: 12px; padding-top: 0; border-top: 0; }
+.subpanel h2 { font-size: 17px; color: var(--ivory); margin: 0 0 8px; }
+.row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-bottom: 10px; }
+input, .subpanel select {
+  font: inherit;
+  color: var(--ink);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 5px 9px;
+  max-width: 100%;
+}
+input { width: 13ch; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.bits {
+  display: grid;
+  grid-template-columns: 5fr 3fr 3fr 3fr 1fr 5fr;
+  gap: 4px;
+  min-width: 460px;
+  margin-bottom: 12px;
+  font-size: 12.5px;
+}
+.bits span {
+  text-align: center;
+  background: var(--surface-alt);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 6px 4px;
+  color: var(--ink);
+}
+.bits span:first-child {
+  color: #0d1117;
+  background: var(--sage);
+  border-color: var(--sage);
+  font-weight: 700;
+}
+.scroll { overflow-x: auto; max-width: 100%; }
+table { border-collapse: collapse; width: 100%; font-size: 13.5px; margin: 6px 0; }
+th, td { border-bottom: 1px solid var(--line); text-align: start; padding: 7px 9px; vertical-align: top; }
+th { background: var(--surface-alt); color: var(--ivory); font-weight: 600; }
+ol, ul { margin: 6px 0; padding-inline-start: 22px; }
+li + li { margin-top: 5px; }
+.answer {
+  padding: 9px 13px;
+  border-radius: 7px;
+  background: var(--sage-soft);
+  border-left: 3.5px solid var(--sage);
+}
+.note { color: var(--muted); font-size: 13px; }
+.logic-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 18px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  font-size: 13.5px;
+}
+
+/* Mobile 375px layout: compact two-row toolbar, large touch targets, zero overflow */
+@media (max-width: 720px) {
+  main { padding: 10px 10px 28px; }
+  .header-row { gap: 10px; margin-bottom: 10px; }
+  .brand img { width: 36px; height: 36px; }
+  .brand h1 { font-size: 19px; }
+  .brand .context { font-size: 12.5px; }
+  .selector-bar { width: 100%; display: grid; grid-template-columns: 1fr; gap: 8px; }
+  .field { width: 100%; justify-content: space-between; }
+  .select-wrap { flex: 1 1 auto; }
+  .select-wrap select, #focusOpcode, #examples { width: 100%; max-width: 100%; min-width: 0; min-height: 42px; font-size: 14px; }
+  .workspace { padding: 10px; }
+  .toolbar { display: grid; grid-template-columns: 1fr; gap: 8px; }
+  .tool-group { width: 100%; justify-content: space-between; }
+  .tool-group.step-row { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 6px; }
+  .tool-group.step-row .step-center { display: flex; align-items: center; justify-content: center; gap: 6px; flex-wrap: wrap; }
+  .tool-group.view-row { display: flex; flex-wrap: nowrap; gap: 5px; }
+  .tool-group.view-row button { flex: 1 1 auto; padding: 8px 5px; font-size: 12px; min-height: 40px; white-space: nowrap; }
+  .tool-group.view-row .icon-btn { flex: 0 0 38px; padding: 8px 0; font-size: 15px; }
+  .lbl-desktop { display: none; }
+  .lbl-mobile { display: inline; }
+  button { min-height: 40px; }
+  .one-line { font-size: 13.5px; flex-basis: 100%; }
+  #sheet { height: clamp(230px, 38vh, 310px); }
+  details.logic-disclosure > summary .sum-hint { display: none; }
+}
+.lbl-mobile { display: none; }
+@media (max-width: 720px) {
+  .lbl-desktop { display: none; }
+  .lbl-mobile { display: inline; }
+}
+</style>
+</head>
+<body>
+<main>
+  <header class="header-row">
+    <div class="brand">
+      <img src="mascot-chip.png" alt="Just a Bit chip mascot" width="42" height="42">
+      <div>
+        <h1>Interactive trace</h1>
+        <p class="context">Step through a worked example.</p>
+      </div>
+    </div>
+
+    <div class="selector-bar" role="region" aria-label="Instruction and example selectors">
+      <div class="field primary">
+        <label for="focusOpcode">Choose instruction</label>
+        <span class="select-wrap">
+          <select id="focusOpcode" aria-label="Choose instruction" data-active="false"></select>
+        </span>
+      </div>
+      <div class="field secondary">
+        <label for="examples">Examples</label>
+        <span class="select-wrap">
+          <select id="examples" aria-label="Curated examples" data-active="true"></select>
+        </span>
+      </div>
+    </div>
+  </header>
+
+  <section id="trace" class="workspace" aria-label="Instruction cycle trace">
+    <div class="toolbar">
+      <div class="tool-group step-row">
+        <button id="prev" type="button" aria-label="Previous cycle">← Previous</button>
+        <span class="step-center">
+          <span id="cycleCounter" class="cycle-counter" aria-live="polite">Cycle 1 of 1</span>
+          <bdi id="stage"></bdi>
+        </span>
+        <button id="next" type="button" aria-label="Next cycle">Next →</button>
+      </div>
+
+      <div class="tool-group view-row" aria-label="Diagram view and zoom controls">
+        <button id="focus" type="button" aria-pressed="true"><span class="lbl-desktop">Zoom to path</span><span class="lbl-mobile">Focus</span></button>
+        <button id="full" type="button" aria-pressed="false"><span class="lbl-desktop">Full schematic</span><span class="lbl-mobile">Full</span></button>
+        <button id="zoomOut" class="icon-btn" type="button" aria-label="Zoom out" title="Zoom out">−</button>
+        <button id="zoomIn" class="icon-btn" type="button" aria-label="Zoom in" title="Zoom in">+</button>
+        <button id="resetView" type="button" title="Reset pan and zoom"><span class="lbl-desktop">Reset view</span><span class="lbl-mobile">Reset</span></button>
+      </div>
+    </div>
+
+    <div class="summary-strip" aria-live="polite">
+      <p id="cycleSummary" class="one-line"><span id="cycleTitle" class="step-lead"></span></p>
+      <details id="detailsDisclosure" class="inline-details">
+        <summary>Show details</summary>
+        <div class="details-body">
+          <p id="description"></p>
+          <div class="details-meta">
+            <strong>Program:</strong>
+            <div id="program" class="run"></div>
+          </div>
+          <p id="initial" class="note"></p>
+          <p><small id="encoding" class="ltr note"></small></p>
+          <div class="details-meta">
+            <strong>Signals:</strong>
+            <div id="signals" dir="ltr"></div>
+          </div>
+          <div class="details-meta">
+            <strong>Jump to cycle:</strong>
+            <div id="cycleNumbers" aria-label="Select a cycle"></div>
+          </div>
+          <p class="hist-note"><strong>Historical note:</strong> Curated teaching traces over the original Phase 1 colored datapath drawing (not an arbitrary-code simulator; full RTL runs in ModelSim). Final Release 012–014 RTL zero-extends <code>LDM</code> while keeping <code>IADD</code> signed, clears <code>R0–R7</code> on reset via an 8-bit valid mask, and uses one global 2-bit dynamic branch predictor.</p>
+        </div>
+      </details>
+    </div>
+
+    <figure>
+      <div id="board">
+        <svg id="sheet" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Colored CPU schematic with highlighted cycle paths">
+          <image href="colored-datapath.png" width="4716" height="1855"/>
+        </svg>
+      </div>
+      <figcaption>
+        <span class="legend-items">
+          <span><i class="solid"></i>Active path</span>
+          <span><i class="dash"></i>RTL contract / edit</span>
+        </span>
+        <span>Drag to pan · + / − to zoom · ← / → keys to step</span>
+      </figcaption>
+    </figure>
+  </section>
+
+  <details id="logicDisclosure" class="logic-disclosure">
+    <summary>
+      <span class="sum-left">Explore the logic</span>
+      <span class="sum-hint">Opcode decoder · SHL/SHR lab · pipeline notes · schematic edits</span>
+    </summary>
+    <div class="logic-content">
+      <div id="control" class="subpanel">
+        <h2>Decode a 32-bit instruction header</h2>
+        <p class="note">Pick any of the 32 opcode slots (29 implemented + 3 reserved) or paste an 8-digit hex header.</p>
+        <div class="scroll"><div class="bits" aria-label="Instruction header fields"><span>Opcode<br>[31:27]</span><span>Rd<br>[26:24]</span><span>Ra<br>[23:21]</span><span>Rb<br>[20:18]</span><span>Idx<br>[17]</span><span>Reserved<br>[16:0]</span></div></div>
+        <div class="row"><label>Opcode <select id="opcode"></select></label><span id="encoded" class="note"></span></div>
+        <div class="row"><label>Paste a 32-bit header (hex) <input id="header" value="AA400000" maxlength="10"></label><code id="fields" aria-live="polite"></code></div>
+        <p id="decodeSummary" class="answer" aria-live="polite"></p>
+        <div class="scroll"><table><thead><tr><th>Control output</th><th>Value</th><th>Pipeline role</th></tr></thead><tbody id="outputs"></tbody></table></div>
+      </div>
+
+      <div class="subpanel">
+        <h2>What moves through the six stages</h2>
+        <div class="scroll"><table>
+          <thead><tr><th>Stage</th><th>Key responsibility</th></tr></thead>
+          <tbody>
+            <tr><td><code>IF</code></td><td>Fetch header (and extension for two-word ops) through the shared 4096 × 32 synchronous M10K RAM.</td></tr>
+            <tr><td><code>ID</code></td><td>Decode control signals, read active operands (<code>UseRa</code>/<code>UseRb</code>), apply WB-to-ID bypass and 8-bit reset valid mask.</td></tr>
+            <tr><td><code>EX1</code></td><td>Select forwarded A/B, immediate (<code>LDM</code> zero-extended, <code>IADD</code> sign-extended), or <code>IN</code> port; run ALU / barrel shifter and qualify CCR updates.</td></tr>
+            <tr><td><code>EX2</code></td><td>Resolve branches against CCR, update single-driver 12-bit <code>SP</code>, and compute 12-bit effective address <code>base + offset</code>.</td></tr>
+            <tr><td><code>MEM</code></td><td>Arbitrate the unified RAM port (<code>FSM &gt; MEM &gt; IF</code>), tag accepted reads via <code>Mem_Owner_FF</code>, and commit accepted stores.</td></tr>
+            <tr><td><code>WB</code></td><td>Select direct <code>RAM_q</code> or <code>ALURes</code>, commit GPR write-back (including writable <code>R0</code>), and latch held <code>OUT</code> port.</td></tr>
+          </tbody>
+        </table></div>
+      </div>
+
+      <div id="shift" class="subpanel">
+        <h2>SHL / SHR calculator</h2>
+        <p class="note">Logical barrel shifter shared by <code>SHR</code> (<code>10100</code>) and <code>SHL</code> (<code>10101</code>). Count <code>0</code> keeps <code>C</code>; <code>1–31</code> captures last bit out; <code>≥ 32</code> forces <code>Y = 0, C = 0</code>.</p>
+        <div class="row">
+          <label>Direction <select id="direction"><option>SHL</option><option>SHR</option></select></label>
+          <label>Operand (hex) <input id="operand" value="80000001" maxlength="10"></label>
+          <label>Imm <input id="amount" type="number" min="0" max="65535" value="1"></label>
+          <label>Old C <select id="oldC"><option>0</option><option>1</option></select></label>
+        </div>
+        <div class="scroll"><table><thead><tr><th>Policy</th><th>Count</th><th>Result</th><th>Z</th><th>N</th><th>C</th></tr></thead><tbody id="shiftResults"></tbody></table></div>
+      </div>
+
+      <div id="branch" class="subpanel">
+        <h2>Branch prediction &amp; recovery</h2>
+        <ol>
+          <li><strong>Classify:</strong> In <code>11xxx</code>, <code>op[2] = 0</code> selects conditional <code>JZ/JN/JC</code>; <code>op[2] = 1</code> selects unconditional <code>JMP/CALL</code>.</li>
+          <li><strong>Predict:</strong> Static not-taken is the default ranking build. Final Release 014 dynamic mode uses one global 2-bit FSM (reset <code>01</code>).</li>
+          <li><strong>Resolve in EX2:</strong> Taken conditional branches clear their tested flag even on a hit; mispredictions redirect to target or fall-through and squash younger work.</li>
+        </ol>
+      </div>
+
+      <div id="store" class="subpanel">
+        <h2>Store timing (STD)</h2>
+        <p><code>STD R2, 4(R3)</code> reads base <code>R3</code> on port A (passed via <code>PASS_A</code>) and store data <code>R2</code> on forwarded port B before the immediate mux, computes <code>base + 4</code> in EX2, and commits <code>M[24]</code> on MEM grant.</p>
+      </div>
+
+      <div id="forwarding" class="subpanel">
+        <h2>Forwarding priority &amp; load-use stalls</h2>
+        <div class="scroll"><table id="hazards">
+          <thead><tr><th>Condition for an active operand</th><th>Action</th><th>Mux select</th></tr></thead>
+          <tbody>
+            <tr><td>Source unused or no in-flight writer</td><td>Use register-file value (with WB-to-ID bypass and reset valid mask).</td><td><code>00</code></td></tr>
+            <tr><td>Newest match is ALU result in <code>EX1/EX2</code></td><td>Forward <code>EX1/EX2.ALURes</code> (suppressed on <code>FA</code> during <code>SWAP</code> step 1).</td><td><code>01</code></td></tr>
+            <tr><td>Newest match is ALU result in <code>EX2/MEM</code></td><td>Forward <code>EX2/MEM.ALURes</code>.</td><td><code>10</code></td></tr>
+            <tr><td>Newest match is ready in <code>MEM/WB</code></td><td>Forward <code>WB_Mux_Out</code> (including direct <code>RAM_q</code> load reply).</td><td><code>11</code></td></tr>
+            <tr><td>Newest match is <code>LDD</code>/<code>POP</code> in <code>EX1</code> or <code>EX2</code></td><td>Stall front-end (2 cycles from EX1, 1 from EX2) and inject bubble into <code>ID/EX1</code>.</td><td>Stall</td></tr>
+          </tbody>
+        </table></div>
+      </div>
+
+      <div class="logic-links">
+        <a id="reviewLink" href="#review">Open schematic review checks in trace</a>
+        <a href="schematic-edit-guide.html">Six schematic edits</a>
+        <a href="architecture-decisions.html">Architecture decisions</a>
+      </div>
+    </div>
+  </details>
+</main>
+<script>
+// ISA table columns: name, words, Br, Rs1, Rs2, RW, MR, MW, ZN, C, ALU.
+const isa = [
+ ["NOP",1,0,0,0,0,0,0,0,0,"—"], ["HLT",1,0,0,0,0,0,0,0,0,"—"],
+ ["SETC",1,0,0,0,0,0,0,0,"Set","—"], ["NOT",1,0,1,0,1,0,0,1,0,"011"],
+ ["INC",1,0,1,0,1,0,0,1,1,"000"], ["IN",1,0,0,0,1,0,0,0,0,"111"],
+ ["OUT",1,0,1,0,0,0,0,0,0,"110"], ["MOV",1,0,1,0,1,0,0,0,0,"110"],
+ ["ADD",1,0,1,1,1,0,0,1,1,"000"], ["SUB",1,0,1,1,1,0,0,1,1,"001"],
+ ["AND",1,0,1,1,1,0,0,1,0,"010"], ["CMP",1,0,1,1,0,0,0,1,1,"001"],
+ ["SWAP",1,0,1,1,1,0,0,0,0,"111 / 110"], ["PUSH",1,0,0,1,0,0,1,0,0,"—"],
+ ["POP",1,0,0,0,1,1,0,0,0,"—"], ["RET",1,1,0,0,0,1,0,0,0,"—"],
+ ["RTI",1,1,0,0,0,1,0,0,0,"—"], ["INT",1,1,0,0,0,1,1,0,0,"—"],
+ ["IADD",2,0,1,0,1,0,0,1,1,"000"], ["LDM",2,0,0,0,1,0,0,0,0,"111"],
+ ["SHR",2,0,1,0,1,0,0,1,1,"100"], ["SHL",2,0,1,0,1,0,0,1,1,"101"],
+ ["LDD",2,0,1,0,1,1,0,0,0,"110"], ["STD",2,0,1,1,0,0,1,0,0,"110"],
+ ["JZ",2,1,0,0,0,0,0,0,0,"—"], ["JN",2,1,0,0,0,0,0,0,0,"—"],
+ ["JC",2,1,0,0,0,0,0,0,0,"—"], null,
+ ["JMP",2,1,0,0,0,0,0,0,0,"—"], ["CALL",2,1,0,0,0,0,1,0,0,"—"], null, null
+];
+const signals = [
+ ["Words (W)","IF waits for Word 2 when W = 2."],
+ ["Control transfer (Br)","Branch/jump/return/interrupt control transfer class."],
+ ["UseRa (Rs1)","ID reads port A; forwarding & load-use check its source ID."],
+ ["UseRb (Rs2)","ID reads port B; forwarding checks its source ID (including store data)."],
+ ["RegWr (RW)","WB writes captured Rdst when valid."],
+ ["MemRead (MR)","MEM or interrupt FSM requests RAM and tags the read owner."],
+ ["MemWrite (MW)","MEM or interrupt FSM commits RAM write on port grant."],
+ ["Update Z/N (ZN)","Enables ALU updates to zero and negative flags."],
+ ["Carry (C)","Selects ALU/shift carry or dedicated SETC path."],
+ ["ALU_Op","Selects EX1 ALU function (— indicates no ALU op required)."]
+];
+const notes = {
+ IN:"Selects In_Port on the EX1 input mux and PASS_B (111) so the sampled value forwards with zero extra stalls.",
+ INC:"Forces B to zero with Cin = 1 on the shared adder (ALU_Op = 000).",
+ OUT:"Selects PASS_A (110) and carries Out_EN into WB to latch the held output port.",
+ LDM:"Selects immediate B and PASS_B (111). Zero-extends the 16-bit immediate to 32 bits (final Release 012–014 RTL: LDM R2, 0xFFFF → 0x0000FFFF).",
+ IADD:"Selects immediate B and ADD (000). Sign-extends the 16-bit immediate to 32 bits (so 0xFFFF subtracts 1).",
+ SHR:"Logical right shift by Imm[4:0]; counts ≥ 32 force Y = 0 and C = 0; count 0 preserves C.",
+ SHL:"Logical left shift by Imm[4:0]; counts ≥ 32 force Y = 0 and C = 0; count 0 preserves C.",
+ LDD:"Passes base Ra via PASS_A (110), adds 12-bit offset in EX2, reads RAM in MEM, selects direct RAM_q in WB.",
+ STD:"Passes base Ra via PASS_A (110), carries forwarded store data Rb separately, writes RAM on MEM grant.",
+ JZ:"Tests Z in EX2 and clears Z when taken (including correctly predicted hits).",
+ JN:"Tests N in EX2 and clears N when taken (including correctly predicted hits).",
+ JC:"Tests C in EX2 and clears C when taken (including correctly predicted hits).",
+ RTI:"Pops saved PC from stack and restores Shadow CCR on the matching PC_TARGET reply.",
+ INT:"One-word instruction; INT/RST FSM drains older work, pushes header_pc + 1, saves CCR, and reads M[2 + idx].",
+ CALL:"Pushes header_pc + 2 and redirects unconditionally to Word 2 target.",
+ SWAP:"Issues two decode steps: Step 0 writes Rdst with PASS_B, Step 1 writes Rb with PASS_A while masking Step 0 self-forwarding on FA."
+};
+const byId = id => document.getElementById(id);
+const hex = (value, width = 8) => "0x" + (value >>> 0).toString(16).toUpperCase().padStart(width, "0");
+function row(parent, values) {
+  const tr = parent.insertRow();
+  values.forEach(value => { tr.insertCell().textContent = value; });
+}
+function renderDecode() {
+  const op = Number(byId("opcode").value);
+  const entry = isa[op];
+  byId("encoded").textContent = op.toString(2).padStart(5, "0") + " · " + hex(op, 2);
+  const body = byId("outputs");
+  body.replaceChildren();
+  if (!entry) {
+    byId("decodeSummary").textContent = "Reserved opcode slot. Safe decode zeros all side-effect and source-use enables.";
+    row(body, ["Valid opcode", 0, "Reserved encoding — executes as a harmless bubble."]);
+    return;
+  }
+  const [name, ...values] = entry;
+  byId("decodeSummary").textContent = notes[name] ?? (name + " uses the control outputs below.");
+  signals.forEach(([label, role], index) => row(body, [label, values[index], role]));
+}
+function showHeader() {
+  const input = byId("header").value.trim().replace(/^0x/i, "");
+  if (!/^[0-9a-f]{8}$/i.test(input)) {
+    byId("fields").textContent = "Enter eight hex digits.";
+    return;
+  }
+  const value = parseInt(input, 16);
+  byId("opcode").value = value >>> 27;
+  byId("fields").textContent = `Rd = ${(value >>> 24) & 7} · Ra = ${(value >>> 21) & 7} · Rb = ${(value >>> 18) & 7} · idx = ${(value >>> 17) & 1}`;
+  renderDecode();
+}
+function shift32(operand, count, left, carryIn) {
+  let value = operand >>> 0, carry = carryIn;
+  if (count >= 32) return { value: 0, carry: 0 };
+  for (let i = 0; i < count; i++) {
+    carry = left ? (value >>> 31) : (value & 1);
+    value = left ? ((value << 1) >>> 0) : (value >>> 1);
+  }
+  return { value, carry };
+}
+function renderShift() {
+  const operandText = byId("operand").value.trim().replace(/^0x/i, "");
+  const amountText = byId("amount").value;
+  const amount = Number(amountText);
+  const body = byId("shiftResults");
+  body.replaceChildren();
+  if (!/^[0-9a-f]{1,8}$/i.test(operandText) || !amountText || !Number.isInteger(amount) || amount < 0 || amount > 65535) {
+    row(body, ["Enter 1–8 hex digits and an integer count from 0 to 65535."]);
+    return;
+  }
+  const operand = parseInt(operandText, 16);
+  const left = byId("direction").value === "SHL";
+  const carryIn = Number(byId("oldC").value);
+  const { value, carry } = shift32(operand, amount, left, carryIn);
+  row(body, ["Locked RTL policy", amount, hex(value), Number(value === 0), value >>> 31, carry]);
+}
+isa.forEach((entry, op) => byId("opcode").add(new Option(hex(op, 2) + " · " + (entry?.[0] ?? "Reserved"), op)));
+byId("opcode").onchange = () => {
+  byId("header").value = "";
+  byId("fields").textContent = "";
+  renderDecode();
+};
+byId("header").addEventListener("input", showHeader);
+["direction", "operand", "amount", "oldC"].forEach(id => byId(id).addEventListener("input", renderShift));
+showHeader();
+renderShift();
+</script>
+<script src="trace.js"></script>
+</body>
+</html>
