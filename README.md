@@ -94,6 +94,19 @@
 
 <br>
 
+<img align="right" src="assets/mascot-magnifier.png" width="16%" alt="">
+<img src="assets/verification.svg" width="78%" alt="How do we know it works? 2,097,152 dependency checks, 200,000 random ALU inputs, 180,000 cycles compared in lockstep, 14 of 14 injected faults caught.">
+<br clear="right">
+<p>Would the tests catch a broken CPU? We introduced 14 faults, one at a time. The test suite caught all 14.</p>
+<details>
+<summary>Explore the verification results</summary>
+<p>Unit tests · <a href="verification/unit/hazards/tb_ex_dependency_id.vhd">Dependencies</a> · <a href="verification/unit/execute/tb_ex_execute_alu.vhd">ALU</a></p>
+<p>Design experiments · <a href="docs/reports/02C-system.md">Cycle-by-cycle comparison with the reference RTL</a></p>
+<p>Phase 2D · <a href="docs/reports/02D-audit.md">Fault injection audit</a></p>
+</details>
+
+<br>
+
 <p align="center">
   <sub>Built by</sub><br>
   <strong>Youssef Sayed</strong> &nbsp;·&nbsp; <strong>Yousuf Gabr</strong><br>
