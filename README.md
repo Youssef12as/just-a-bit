@@ -20,7 +20,7 @@
   </a>
 </p>
 
-<p align="center"><a href="pages/README.md#cycle-5"><strong>Try the interactive trace ↗</strong></a></p>
+<p align="center"><a href="pages/README.md#cycle-5"><img src="assets/nav-trace.png" alt="Try the interactive trace" width="206"><br><strong>Try the interactive trace ↗</strong></a></p>
 
 <p align="center">Start at cycle 5 or pick another worked example from the menu.</p>
 
@@ -34,7 +34,7 @@
 
 <p align="center"><em>Our original pipeline sketch. Click to zoom in.</em></p>
 
-<p align="center"><a href="https://drive.google.com/file/d/1ztcgbs6lY_5oXnf5aPQ5uv2fKxp9df1N/view?usp=sharing"><strong>Read the Phase 1 design report ↗</strong></a></p>
+<p align="center"><a href="https://drive.google.com/file/d/1ztcgbs6lY_5oXnf5aPQ5uv2fKxp9df1N/view?usp=sharing"><img src="assets/nav-report.png" alt="Read the Phase 1 design report" width="206"><br><strong>Read the Phase 1 design report ↗</strong></a></p>
 
 <details>
 <summary>Inside the architecture notebook · 6 chapters</summary>
@@ -50,8 +50,6 @@
 </ol>
 
 <p><a href="docs/decisions/architecture_updates.md">What changed during implementation</a></p>
-
-<p>In the code, <a href="rtl/top/processor.vhd">processor.vhd</a> connects the <a href="rtl/fetch/frontend/cpu_frontend.vhd">front end</a>, <a href="rtl/pipeline/backend/cpu_backend.vhd">back end</a> and <a href="rtl/memory/unified_ram.vhd">shared RAM</a>.</p>
 
 </details>
 
@@ -81,6 +79,14 @@
 <p align="center">
   <img src="assets/workflow-strip.png" alt="Simulation flow from .asm to assembler to .mem to ModelSim to waveform" width="760">
 </p>
+
+<p><strong>What’s happening inside the CPU?</strong> Follow a load instruction through the three parts connected in <a href="rtl/top/processor.vhd"><code>processor.vhd</code></a>.</p>
+
+<ol>
+<li><a href="rtl/fetch/frontend/cpu_frontend.vhd">Front end</a> — fetches the instruction at the program counter.</li>
+<li><a href="rtl/pipeline/backend/cpu_backend.vhd">Back end</a> — decodes the load and adds the offset to the base register.</li>
+<li><a href="rtl/memory/unified_ram.vhd">Shared RAM</a> — returns the word at that address. The back end writes it to the destination register.</li>
+</ol>
 
 <p align="center">On <code>sort8</code>, switching from static prediction to a two-bit predictor cut the run from <strong>877 to 844 cycles</strong>.</p>
 
