@@ -4,7 +4,7 @@
 
 <p align="center">A 32-bit CPU built in VHDL, with a Python assembler and an interactive guide to all 29 instructions.</p>
 
-<p align="center"><a href="assets/colored-datapath.png"><img src="assets/nav-schematic.png" alt="View schematic" width="18%"></a> <a href="https://drive.google.com/file/d/1ztcgbs6lY_5oXnf5aPQ5uv2fKxp9df1N/view?usp=sharing"><img src="assets/nav-report.png" alt="Read the report" width="26%"></a> <a href="pages/README.md"><img src="assets/nav-trace.png" alt="Trace a cycle" width="26%"></a> <a href="https://github.com/Youssef12as/pipelined-cpu/archive/refs/heads/main.zip"><img src="assets/nav-download.png" alt="Download main branch source ZIP" width="18%"></a></p>
+<p align="center"><a href="assets/colored-datapath.png"><img src="assets/nav-schematic.png" alt="View schematic" width="18%"></a> <a href="https://drive.google.com/file/d/1ztcgbs6lY_5oXnf5aPQ5uv2fKxp9df1N/view?usp=sharing"><img src="assets/nav-report.png" alt="Read the report" width="26%"></a> <a href="https://youssef12as.github.io/just-a-bit/"><img src="assets/nav-trace.png" alt="Trace a cycle" width="26%"></a> <a href="https://github.com/Youssef12as/just-a-bit/archive/refs/heads/main.zip"><img src="assets/nav-download.png" alt="Download main branch source ZIP" width="18%"></a></p>
 
 <img align="right" src="assets/mascot-point.png" alt="Chip mascot pointing toward the forwarding trace" width="102">
 
@@ -15,12 +15,12 @@
 <br clear="right">
 
 <p align="center">
-  <a href="pages/README.md#cycle-5">
+  <a href="https://youssef12as.github.io/just-a-bit/?example=0&amp;cycle=4">
     <img src="assets/forwarding-loop.gif" alt="Looping close-up of Cycles 4 and 5: ADD produces 7 + 5 = 12, forwarding sets FA = 01 to route 12 to A/mux, and SUB computes 12 - 2 = 10 with zero stalls" width="840">
   </a>
 </p>
 
-<p align="center"><a href="pages/README.md#cycle-5"><img src="assets/nav-trace.png" alt="Try the interactive trace" width="206"><br><strong>Try the interactive trace ↗</strong></a></p>
+<p align="center"><a href="https://youssef12as.github.io/just-a-bit/?example=0&amp;cycle=4"><img src="assets/nav-trace.png" alt="Try the interactive trace" width="206"><br><strong>Try the interactive trace ↗</strong></a></p>
 
 <p align="center">Start at cycle 5 or pick another worked example from the menu.</p>
 
